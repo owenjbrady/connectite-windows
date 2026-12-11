@@ -268,6 +268,23 @@ def test_protocol_fields_grey():
         root.destroy()
 
 
+def test_winrt_await():
+    script = winnet._await_script("'ok'\n")
+    assert "AsTask" not in script
+    assert "GetResults" in script
+    result = winnet.run_ps(
+        winnet._WINRT_AWAIT
+        + r"""
+[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('C:\Windows\notepad.exe')) ([Windows.Storage.StorageFile])
+if ($file.Name -ne 'notepad.exe') { throw 'WinRT await returned the wrong file.' }
+'ok'
+"""
+    )
+    if result != "ok":
+        fail(result)
+
+
 def test_installer_contract():
     root = Path(__file__).resolve().parents[1]
     for name in setup.FILES:
@@ -293,6 +310,7 @@ def main():
     test_dhcp_and_dns()
     test_window_contract()
     test_protocol_fields_grey()
+    test_winrt_await()
     test_installer_contract()
     print("ok")
 
