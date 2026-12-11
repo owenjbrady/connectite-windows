@@ -343,7 +343,6 @@ class Share:
         self.band = "auto"
         self.channel = 0
         self.page_error = ""
-        self.ntp_error = ""
         self.dhcp6_error = ""
         self.traffic = ""
         self.wan_label = ""
@@ -689,9 +688,7 @@ class Share:
         if not host:
             return
         sock = self._optional_udp(host, 123)
-        if sock is None:
-            self.ntp_error = "The clock could not use port 123."
-        else:
+        if sock is not None:
             self.ntp_sock = sock
 
     def _open_http(self):
@@ -1146,16 +1143,12 @@ class Share:
         parts = []
         if self.stay and self.awake.active:
             parts.append("awake")
-        if self.ntp_sock is not None:
-            parts.append("clock")
         if self.http_sockets:
             parts.append("status page")
         if parts:
             lines.append("Router    " + ", ".join(parts))
         if self.page_error:
             lines.append(f"Status    {self.page_error}")
-        if self.ntp_error:
-            lines.append(f"Clock     {self.ntp_error}")
         return lines
 
     def note_traffic(self):
