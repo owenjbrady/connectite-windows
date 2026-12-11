@@ -1,6 +1,6 @@
 # Connectite for Windows
 
-Connectite is an easy software router for Windows. This is v0.8.4, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
+Connectite is an easy software router for Windows. This is v0.8.5, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
 
 ## Install
 
@@ -30,7 +30,7 @@ If you are feeding another router, plug the LAN adapter into that router's WAN p
 
 If you pick no internet, you still get the local network. Devices can reach this computer and each other. They just don't get out to the internet.
 
-Windows asks you to approve it as administrator. Closing the window hides Connectite in the notification area and doesn't stop a share that's running. Open it from the icon. Quit closes the window and still doesn't stop the share. Press **Stop sharing** when you want it down. That puts the LAN adapter back on DHCP.
+Windows asks you to approve it as administrator. Closing the window hides Connectite in the notification area and doesn't stop a share that's running. Click the icon for Open, Help, About, and Quit. Quit closes the window and still doesn't stop the share. Press **Stop sharing** when you want it down. That puts the LAN adapter back on DHCP.
 
 ## Screenshots
 
