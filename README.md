@@ -130,3 +130,4 @@ Remove Connectite from Settings, under Apps. That takes off the shortcuts and th
 **A router on the LAN has an address, but the devices behind it don't.** If upstream handed over a bigger block, IPv6 DHCP can give that router one of the spare prefixes. The router has to ask for a prefix. Connectite won't assign one until it does.
 
 **Stop sharing didn't put the cable back on the house network.** Press Stop sharing again, or run `py -3 connectite.py --restore` and approve the prompt. Connectite always puts that adapter back on DHCP.
+
