@@ -2,7 +2,7 @@ Connectite for Windows
 Easy software router
 By Owen Brady
 
-Connectite is an easy software router. It sits between two sides of the network. Version 1.0 follows Connectite for Linux 1.3.
+Connectite is an easy software router. It sits between two sides of the network.
 
 WAN and LAN
 
@@ -16,7 +16,7 @@ To feed another router, plug the LAN adapter into that router's WAN port. That r
 
 Use two different adapters when you can. The WAN adapter stays on its current network. The LAN adapter becomes the new network. If this computer has only one Ethernet adapter, Connectite asks before it takes that adapter off the internet.
 
-Leave IPv4 and DHCP on. Connectite gives each device on the LAN an address. When a WAN is connected, those devices can also reach the internet.
+Leave IPv4 and DHCP on. Connectite gives each device on the LAN an address. When a WAN is connected, those devices can also reach the internet. Turning it off greys the IPv4 address, the IPv4 DHCP pool, and pinned addresses, because a share will not use them.
 
 Addresses and DNS
 
@@ -30,7 +30,7 @@ DNS can be This computer, Cloudflare, Google, Quad9, or up to four addresses you
 
 These choices apply the next time you press Start sharing. A share that is already running keeps its current ranges and DNS until you stop it and start it again.
 
-Leave IPv6 and DHCP on. When the WAN delegates a prefix, Connectite keeps one network for the LAN and can hand another to a router on the LAN. The status line shows the DHCPv6 range and those prefixes, and it says when Connectite is still waiting for a prefix. Connectite does not take the IPv6 network that is already in use on the WAN.
+Leave IPv6 and DHCP on. Turning it off greys the IPv6 address and the IPv6 DHCP pool. When the WAN delegates a prefix, Connectite keeps one network for the LAN and can hand another to a router on the LAN. The status line shows the DHCPv6 range and those prefixes, and it says when Connectite is still waiting for a prefix. Connectite does not take the IPv6 network that is already in use on the WAN.
 
 Starting and stopping
 
@@ -56,7 +56,7 @@ Wi-Fi broadcast
 
 These settings appear when the LAN is a Wi-Fi adapter, and they stay hidden when the LAN is Ethernet.
 
-Windows can broadcast WPA2 Personal. The password is 8 to 63 characters. WPA3 Personal, Enhanced Open, and Open are listed so the choices match Connectite for Linux, and Start sharing stops with an error instead of switching them to WPA2.
+Windows can broadcast WPA2 Personal. The password is 8 to 63 characters. WPA3 Personal, Enhanced Open, and Open are listed, and Start sharing stops with an error instead of switching them to WPA2.
 
 The frequency can be Automatic, 2.4 GHz, or 5 GHz. Windows chooses the channel. A channel you pick is not pinned.
 
@@ -67,6 +67,14 @@ A Wi-Fi broadcast on the same adapter as the WAN disconnects that Wi-Fi. Put the
 Start sharing when I log in
 
 Turn this on after you have started the share once. The next time you log in, Connectite starts that saved share without opening the window. Windows will ask for administrator approval again.
+
+The installed app
+
+Connectite installs for your user in %LOCALAPPDATA%\Programs\Connectite. Open it from the desktop shortcut or the Start menu. Those shortcuts do not open a command window.
+
+The setup program uses Python 3.15 or newer. When that Python is not already installed, the setup program installs it. Removing Connectite does not remove Python.
+
+Remove Connectite from Settings, under Apps. That takes away the shortcuts and the program files. It does not stop a share that is running, and it does not delete the settings.
 
 Where the settings live
 

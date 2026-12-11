@@ -66,6 +66,17 @@ def _temp(suffix):
     return Path(name)
 
 
+def _hidden(args, timeout=30):
+    """Run a console program without opening a command window."""
+    return subprocess.run(
+        args,
+        capture_output=True,
+        check=False,
+        timeout=timeout,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+
 def run_ps(body, timeout=60):
     script_path = _temp(".ps1")
     out_path = _temp(".json")
@@ -86,6 +97,8 @@ def run_ps(body, timeout=60):
                 "powershell",
                 "-NoProfile",
                 "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
                 "-ExecutionPolicy",
                 "Bypass",
                 "-File",
@@ -93,6 +106,7 @@ def run_ps(body, timeout=60):
             ],
             capture_output=True,
             timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if done.returncode != 0:
             detail = (_decode(done.stderr) or _decode(done.stdout)).strip()
@@ -122,7 +136,12 @@ def _alias(name):
 
 def _run(args, timeout=30):
     try:
-        done = subprocess.run(args, capture_output=True, timeout=timeout)
+        done = subprocess.run(
+            args,
+            capture_output=True,
+            timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
     except subprocess.TimeoutExpired as exc:
         raise ShareError("Windows took too long to answer.") from exc
     text = _decode(done.stdout)
@@ -521,12 +540,7 @@ Set-DnsClientServerAddress -InterfaceIndex {int(index)} -ResetServerAddresses -E
 """
     )
     try:
-        subprocess.run(
-            ["ipconfig", "/renew", name],
-            capture_output=True,
-            timeout=20,
-            check=False,
-        )
+        _hidden(["ipconfig", "/renew", name], timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return
 
@@ -624,17 +638,13 @@ def start_hosted(ssid, password):
     try:
         _run(["netsh", "wlan", "start", "hostednetwork"], timeout=20)
     except ShareError:
-        subprocess.run(["netsh", "wlan", "stop", "hostednetwork"], capture_output=True, check=False)
+        _hidden(["netsh", "wlan", "stop", "hostednetwork"])
         raise
 
 
 def stop_hosted():
-    subprocess.run(["netsh", "wlan", "stop", "hostednetwork"], capture_output=True, check=False)
-    subprocess.run(
-        ["netsh", "wlan", "set", "hostednetwork", "mode=disallow"],
-        capture_output=True,
-        check=False,
-    )
+    _hidden(["netsh", "wlan", "stop", "hostednetwork"])
+    _hidden(["netsh", "wlan", "set", "hostednetwork", "mode=disallow"])
 
 
 def _await_script(action):
@@ -721,7 +731,7 @@ def connect_wifi_profile(profile):
         return
     if not re.fullmatch(r"[^\"\r\n]{1,64}", profile):
         return
-    subprocess.run(["netsh", "wlan", "connect", f"name={profile}"], capture_output=True, check=False)
+    _hidden(["netsh", "wlan", "connect", f"name={profile}"])
 
 
 def lid_actions():
@@ -740,12 +750,8 @@ def lid_actions():
 
 def set_lid(index):
     for flag in ("/setacvalueindex", "/setdcvalueindex"):
-        subprocess.run(
-            ["powercfg", flag, "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION", str(int(index))],
-            capture_output=True,
-            check=False,
-        )
-    subprocess.run(["powercfg", "/setactive", "SCHEME_CURRENT"], capture_output=True, check=False)
+        _hidden(["powercfg", flag, "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION", str(int(index))])
+    _hidden(["powercfg", "/setactive", "SCHEME_CURRENT"])
 
 
 class StayAwake:
@@ -801,19 +807,11 @@ class StayAwake:
         kernel.SetThreadExecutionState(0x80000000)
         ac, dc = self.lid
         if ac is not None:
-            subprocess.run(
-                ["powercfg", "/setacvalueindex", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION", str(ac)],
-                capture_output=True,
-                check=False,
-            )
+            _hidden(["powercfg", "/setacvalueindex", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION", str(ac)])
         if dc is not None:
-            subprocess.run(
-                ["powercfg", "/setdcvalueindex", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION", str(dc)],
-                capture_output=True,
-                check=False,
-            )
+            _hidden(["powercfg", "/setdcvalueindex", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION", str(dc)])
         if ac is not None or dc is not None:
-            subprocess.run(["powercfg", "/setactive", "SCHEME_CURRENT"], capture_output=True, check=False)
+            _hidden(["powercfg", "/setactive", "SCHEME_CURRENT"])
         self.lid = (None, None)
         self.active = False
 

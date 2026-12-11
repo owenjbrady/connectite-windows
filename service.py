@@ -113,6 +113,7 @@ def publish_status(payload):
             ["icacls", str(path), "/grant", "*S-1-5-32-545:(R)", "*S-1-5-18:(F)"],
             capture_output=True,
             check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW,
         )
         _ACL_DONE = True
 

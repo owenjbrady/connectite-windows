@@ -19,6 +19,8 @@ import dhcp4
 import ipv6core
 import landns
 import service
+import setup
+import winnet
 from netlogic import (
     CLOSE_STOPS_SHARE,
     ShareError,
@@ -33,6 +35,7 @@ from netlogic import (
     ipv6_choice,
     ipv6_pool_bounds,
     load_settings,
+    lock_to_user,
     network_preview,
     normalize_band,
     normalize_channel,
@@ -216,12 +219,81 @@ def test_window_contract():
         assert load_settings(path)["ssid"] == "Lab"
 
 
+def test_protocol_fields_grey():
+    from tkinter import Tk
+
+    root = Tk()
+    root.withdraw()
+    try:
+        window = ShareWindow(root)
+        window.ipv4.state(["selected"])
+        window.ipv6.state(["selected"])
+        window._sync()
+        window.ipv4.state(["!selected"])
+        window._sync()
+        assert str(window.address.cget("state")) == "disabled"
+        assert str(window.pool.cget("state")) == "disabled"
+        assert str(window.pin_ip.cget("state")) == "disabled"
+        assert str(window.pin_button.cget("state")) == "disabled"
+        assert str(window.ipv6_choice.cget("state")) == "readonly"
+        assert str(window.ipv6_pool.cget("state")) == "readonly"
+        assert str(window.dns.cget("state")) == "readonly"
+        window.ipv6.state(["!selected"])
+        window._sync()
+        assert str(window.ipv6_choice.cget("state")) == "disabled"
+        assert str(window.dns.cget("state")) == "disabled"
+        window.ipv4.state(["selected"])
+        window.ipv6.state(["selected"])
+        window._sync()
+        assert str(window.address.cget("state")) == "readonly"
+        assert str(window.ipv6_choice.cget("state")) == "readonly"
+        assert str(window.dns.cget("state")) == "readonly"
+        assert str(window.pin_ip.cget("state")) == "normal"
+        window._apply_adapters({
+            "default_index": 1,
+            "adapters": [
+                {"kind": "ethernet", "index": 1, "name": "Office", "ssid": "", "ipv4": ""},
+                {"kind": "wifi", "index": 2, "name": "Wireless", "ssid": "Home", "ipv4": ""},
+            ],
+        })
+        window.target.current(window.target_ids.index("wifi:2"))
+        window._sync()
+        assert window._target_id() == "wifi:2"
+        assert window.wifi.winfo_manager() == "pack"
+        window.target.current(window.target_ids.index("ethernet:1"))
+        window._sync()
+        assert window._target_id() == "ethernet:1"
+        assert window.wifi.winfo_manager() == ""
+    finally:
+        root.destroy()
+
+
+def test_installer_contract():
+    root = Path(__file__).resolve().parents[1]
+    for name in setup.FILES:
+        assert (root / name).is_file(), name
+        assert not name.startswith("test")
+    script = setup.uninstall_script(Path(r"C:\Users\example\AppData\Local\Programs\Connectite"))
+    for name in setup.FILES:
+        assert name in script
+    assert "ProgramData" not in script
+    assert "Roaming\\Connectite" not in script
+    assert "taskkill" not in script.lower()
+    assert "stop_share" not in script.lower()
+    assert "/quiet" in script
+    assert "Settings stay on this computer." in script
+    for function in (winnet.run_ps, winnet._run, winnet._hidden, service.publish_status, lock_to_user):
+        assert "CREATE_NO_WINDOW" in inspect.getsource(function)
+
+
 def main():
     test_addresses()
     test_ipv6_choices()
     test_pins_and_wifi()
     test_dhcp_and_dns()
     test_window_contract()
+    test_protocol_fields_grey()
+    test_installer_contract()
     print("ok")
 
 

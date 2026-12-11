@@ -1,6 +1,6 @@
 # Connectite for Windows
 
-Connectite is an easy software router. It lets this computer share a connection with other devices. Version 1.0 follows [Connectite for Linux](https://github.com/owenjbrady/connectite) 1.3. This repository is the Windows app. The Linux app stays in its own repository.
+Connectite is an easy software router. It lets this computer share a connection with other devices.
 
 You pick two sides, then start.
 
@@ -12,29 +12,51 @@ To feed another router, plug the LAN adapter into that router's WAN port. Use tw
 
 Choose no internet when the LAN should stand on its own. Devices can still reach this computer and each other.
 
+## Screenshots
+
+These pictures are the Connectite window on this computer. The adapter names are examples.
+
+Ethernet is the internet connection. The LAN is a Wi-Fi broadcast.
+
+![Ethernet as the WAN and a Wi-Fi hotspot as the LAN.](docs/images/ethernet-to-wifi.png)
+
+Wi-Fi is the internet connection. The LAN is an Ethernet adapter.
+
+![Wi-Fi as the WAN and Ethernet as the LAN.](docs/images/wifi-to-ethernet.png)
+
+The same Wi-Fi adapter is both. Connectite asks before it disconnects that Wi-Fi. The hotspot can share the internet only when another adapter, such as Ethernet, is online.
+
+![Wi-Fi as the WAN and a Wi-Fi hotspot as the LAN.](docs/images/wifi-to-wifi.png)
+
 Press **Help** in the Connectite window for the same guide while the app is open.
 
 ## What you need
 
-Windows 10 or Windows 11, and Python 3 with Tk. This project is tested with Python 3.15. No extra Python packages are required.
+Windows 10 or Windows 11. Connectite uses Python 3.15 or newer, with Tk. No extra Python packages are required. The setup program installs Python when this computer does not already have a new enough copy.
 
 The first time a share starts, approve the administrator prompt. Closing the window does not stop a share that is running. Open Connectite again and press **Stop sharing**. That returns the LAN adapter to a normal DHCP client.
 
 ## Install
 
-From this folder:
+Build the setup program, then double-click it:
 
 ```powershell
-py -3 connectite.py
+powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build.ps1
 ```
 
-To put Connectite on the desktop and in the Start menu:
+That writes `dist\Connectite-Setup.exe`. Double-click it. Connectite installs for your user in `%LOCALAPPDATA%\Programs\Connectite`. It does not need an administrator password. Shortcuts go on the desktop and in the Start menu. They open `pythonw.exe`, so no command window sits behind the app.
+
+The setup program looks for Python 3.15 or newer with Tk. A newer final release is used when one is already installed. When none is found, it downloads Python 3.15.3 from python.org, checks the published checksum, and installs that copy for the current user. An older Python, such as 3.14 or 3.11, is left in place. Removing Connectite does not remove Python.
+
+From this folder, when Python is already installed, this also works:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-That script does not need an administrator password. It points the shortcuts at `pythonw.exe` and this folder.
+Sharing still asks for administrator approval the first time, because it changes the adapter and the firewall.
+
+Remove Connectite from Settings, under Apps. That removes the shortcuts and the program files. It does not stop a share that is already running, and it does not delete `%APPDATA%\Connectite`.
 
 ## Use
 
@@ -42,7 +64,7 @@ Choose the WAN first, then the LAN, then press **Start sharing**. The WAN can be
 
 Pin a device to keep its address, and give it a name such as asus.lan. **Stay awake while routing** keeps the lid from suspending the computer. Closing the window leaves the router, DHCP, the status page, and the clock running.
 
-**Stop sharing** turns the LAN adapter back into a DHCP client. It does not put back a static address that was there before. Removing this folder does not stop a share that is already running. Stop it in Connectite first.
+**Stop sharing** turns the LAN adapter back into a DHCP client. It does not put back a static address that was there before. Removing Connectite does not stop a share that is already running. Stop it in Connectite first.
 
 ### Addresses
 
@@ -53,6 +75,8 @@ Open **IP range and DNS** before starting if you want to change the defaults.
 - IPv6 can stay on the prefix from the internet connection, or use fd42:4242:4242::/64, fd00:10:42::/64, fd12:3456:789a::/64, or a /64 you type. With no internet, the automatic choice is fd42:4242:4242::1/64.
 - The IPv6 DHCP pool can be ::100–::1ff, ::2–::ffff, 20 addresses, or a first and last host you choose.
 - DNS can stay on this computer, or use Cloudflare, Google, Quad9, or up to four addresses you enter.
+
+Turning IPv4 and DHCP off greys the IPv4 address, the IPv4 DHCP pool, and pinned addresses. Turning IPv6 and DHCP off greys the IPv6 address and the IPv6 DHCP pool. DNS stays available while either one is on.
 
 A share that is already running keeps its current ranges and DNS until you stop it and start it again. Pinned addresses also apply the next time sharing starts.
 
@@ -68,7 +92,7 @@ Closing the window leaves the page up. Stop sharing takes it down.
 
 The broadcast name, encryption, and frequency appear only when the LAN is a Wi-Fi adapter.
 
-Windows can broadcast **WPA2 Personal**. The password is 8 to 63 characters. WPA3 Personal, Enhanced Open, and Open are in the list so it matches the Linux app. Start sharing reports an error for those. It does not silently switch them to WPA2.
+Windows can broadcast **WPA2 Personal**. The password is 8 to 63 characters. WPA3 Personal, Enhanced Open, and Open are in the list. Start sharing reports an error for those. It does not silently switch them to WPA2.
 
 Frequency can be Automatic, 2.4 GHz, or 5 GHz. Windows chooses the channel.
 

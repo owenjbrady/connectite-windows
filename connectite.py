@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 """Connectite for Windows — easy software router. By Owen Brady.
-
-Version 1.0 matches the sharing behavior of Connectite for Linux 1.3.
 """
 
 from __future__ import annotations

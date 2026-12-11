@@ -56,6 +56,7 @@ class ShareWindow:
         self.settings = load_settings()
         self.sharing = False
         self._busy = False
+        self._fields_locked = False
         self._refreshing = False
         self.default_index = 0
         self.source_ids = []
@@ -122,9 +123,9 @@ class ShareWindow:
         self.password = self._entry(self.wifi, "Hotspot password")
         ttk.Label(self.wifi, text="Windows chooses the channel.").pack(anchor="w", padx=8, pady=(0, 6))
 
-        self.ipv4 = ttk.Checkbutton(self.form, text="IPv4 and DHCP")
+        self.ipv4 = ttk.Checkbutton(self.form, text="IPv4 and DHCP", command=self._sync)
         self.ipv4.pack(anchor="w", padx=8)
-        self.ipv6 = ttk.Checkbutton(self.form, text="IPv6 and DHCP")
+        self.ipv6 = ttk.Checkbutton(self.form, text="IPv6 and DHCP", command=self._sync)
         self.ipv6.pack(anchor="w", padx=8, pady=(0, 6))
 
         ranges = ttk.LabelFrame(self.form, text="IP range and DNS")
@@ -156,8 +157,10 @@ class ShareWindow:
         self.pin_name = self._entry(pins, "Name")
         row = ttk.Frame(pins)
         row.pack(fill="x", padx=8, pady=4)
-        ttk.Button(row, text="Pin", command=self._pin).pack(side="left")
-        ttk.Button(row, text="Remove", command=self._unpin).pack(side="left", padx=6)
+        self.pin_button = ttk.Button(row, text="Pin", command=self._pin)
+        self.pin_button.pack(side="left")
+        self.unpin_button = ttk.Button(row, text="Remove", command=self._unpin)
+        self.unpin_button.pack(side="left", padx=6)
         self.pin_list = ttk.Label(pins, wraplength=480, justify="left")
         self.pin_list.pack(anchor="w", padx=8, pady=(0, 6))
 
@@ -293,6 +296,7 @@ class ShareWindow:
         index = self.target.current()
         if index < 0 or index >= len(self.target_ids):
             return self.settings.get("target") or ""
+        return self.target_ids[index]
 
     def _refill_channels(self, preferred=None):
         band = self._pair_id(self.band, BAND_OPTIONS)
@@ -324,7 +328,34 @@ class ShareWindow:
         custom_v6 = self._pair_id(self.ipv6_pool, POOL_OPTIONS) == "custom"
         self._show_row(self.ipv6_start, custom_v6)
         self._show_row(self.ipv6_end, custom_v6)
+        self._apply_protocol_fields()
         self._preview()
+
+    def _apply_protocol_fields(self):
+        """Grey the address fields a turned-off protocol will not use."""
+        locked = self._fields_locked
+        ipv4_on = (not locked) and ("selected" in self.ipv4.state())
+        ipv6_on = (not locked) and ("selected" in self.ipv6.state())
+        for widget in (self.address, self.address_custom, self.pool, self.dhcp_start, self.dhcp_end):
+            self._set_row(widget, ipv4_on)
+        for widget in (self.ipv6_choice, self.ipv6_custom, self.ipv6_pool, self.ipv6_start, self.ipv6_end):
+            self._set_row(widget, ipv6_on)
+        dns_on = (not locked) and (ipv4_on or ipv6_on)
+        self._set_row(self.dns, dns_on)
+        self._set_row(self.dns_custom, dns_on)
+        pins_on = "selected" in self.ipv4.state()
+        for widget in (self.pin_mac, self.pin_ip, self.pin_name):
+            self._set_row(widget, pins_on)
+        pin_state = "normal" if pins_on else "disabled"
+        self.pin_button.configure(state=pin_state)
+        self.unpin_button.configure(state=pin_state)
+
+    def _set_row(self, widget, enabled):
+        for child in widget.master.winfo_children():
+            if child.winfo_class() == "TCombobox":
+                child.configure(state="readonly" if enabled else "disabled")
+            else:
+                child.configure(state="normal" if enabled else "disabled")
 
     def _show_row(self, entry, visible):
         if visible:
@@ -659,25 +690,17 @@ class ShareWindow:
         self.tree.delete(*self.tree.get_children())
 
     def _lock(self, locked):
+        self._fields_locked = locked
         combo_state = "disabled" if locked else "readonly"
         entry_state = "disabled" if locked else "normal"
-        for box in (self.source, self.target, self.security, self.band, self.channel, self.address, self.pool, self.dns, self.ipv6_choice, self.ipv6_pool):
+        for box in (self.source, self.target, self.security, self.band, self.channel):
             box.configure(state=combo_state)
-        for entry in (
-            self.ssid,
-            self.password,
-            self.address_custom,
-            self.dhcp_start,
-            self.dhcp_end,
-            self.dns_custom,
-            self.ipv6_custom,
-            self.ipv6_start,
-            self.ipv6_end,
-        ):
+        for entry in (self.ssid, self.password):
             entry.configure(state=entry_state)
         check = "disabled" if locked else "normal"
         self.ipv4.configure(state=check)
         self.ipv6.configure(state=check)
+        self._apply_protocol_fields()
         if not self._busy:
             self.button.configure(state="normal")
 
@@ -705,8 +728,7 @@ class ShareWindow:
     def _about(self):
         messagebox.showinfo(
             "About Connectite",
-            f"{APP_NAME}\nVersion {APP_VERSION}\nBy {APP_AUTHOR}\n\n"
-            "Same sharing behavior as Connectite for Linux 1.3.",
+            f"{APP_NAME}\nVersion {APP_VERSION}\nBy {APP_AUTHOR}",
             parent=self.root,
         )
 

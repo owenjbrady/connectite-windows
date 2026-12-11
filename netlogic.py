@@ -157,6 +157,7 @@ def lock_to_user(path):
         ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:(R,W)", "SYSTEM:(R,W)"],
         capture_output=True,
         check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 
