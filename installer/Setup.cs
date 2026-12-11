@@ -1,3 +1,4 @@
+// The one-click setup window.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
