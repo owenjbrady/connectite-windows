@@ -1,4 +1,4 @@
-"""Address, DNS, and Wi-Fi choices for Connectite.
+"""Address ranges, DNS, Wi-Fi checks, pins, and saved settings.
 
 These rules match Connectite for Linux 1.3. Nothing in this module changes
 the Windows network.
