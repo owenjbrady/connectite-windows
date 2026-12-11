@@ -647,33 +647,74 @@ def stop_hosted():
     _hidden(["netsh", "wlan", "set", "hostednetwork", "mode=disallow"])
 
 
-# AsTask refuses the raw WinRT object on some computers
-# ("__ComObject cannot be converted to IAsyncOperation"). Call the interface methods instead.
+# PowerShell cannot cast the raw WinRT object to IAsyncOperation on some computers.
+# The helper takes object, then C# does the cast.
 _WINRT_AWAIT = r"""
 Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
-[Windows.Foundation.IAsyncInfo,Windows.Foundation,ContentType=WindowsRuntime] | Out-Null
-[Windows.Foundation.IAsyncOperation`1,Windows.Foundation,ContentType=WindowsRuntime] | Out-Null
+$framework = if ([Environment]::Is64BitProcess) { 'Framework64' } else { 'Framework' }
+$csc = Join-Path $env:WINDIR "Microsoft.NET\$framework\v4.0.30319\csc.exe"
+$runtime = Join-Path $env:WINDIR "Microsoft.NET\$framework\v4.0.30319\System.Runtime.dll"
+$metaRoot = Join-Path $env:WINDIR 'System32\WinMetadata'
+if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSystem) {
+  $metaRoot = Join-Path $env:WINDIR 'Sysnative\WinMetadata'
+}
+$foundation = Join-Path $metaRoot 'Windows.Foundation.winmd'
+if (-not (Test-Path -LiteralPath $csc) -or -not (Test-Path -LiteralPath $foundation)) {
+  throw 'Windows could not prepare the hotspot helper.'
+}
+$dll = Join-Path $env:TEMP 'ConnectiteAwait.dll'
+$src = Join-Path $env:TEMP 'ConnectiteAwait.cs'
+@'
+using System;
+using System.Threading;
+using Windows.Foundation;
+
+public static class ConnectiteAwait
+{
+    public static T Wait<T>(object operation)
+    {
+        if (operation == null)
+        {
+            throw new InvalidOperationException("Windows did not return a hotspot result.");
+        }
+        IAsyncOperation<T> op = operation as IAsyncOperation<T>;
+        if (op == null)
+        {
+            throw new InvalidOperationException("Windows returned a hotspot result Connectite could not read (" + operation.GetType().FullName + ").");
+        }
+        int spins = 0;
+        while (op.Status == AsyncStatus.Started)
+        {
+            if (spins > 600)
+            {
+                throw new TimeoutException("Windows took too long.");
+            }
+            Thread.Sleep(50);
+            spins++;
+        }
+        if (op.Status == AsyncStatus.Error)
+        {
+            Exception error = op.ErrorCode;
+            if (error != null)
+            {
+                throw error;
+            }
+            throw new InvalidOperationException("Windows could not finish the Wi-Fi broadcast.");
+        }
+        if (op.Status == AsyncStatus.Canceled)
+        {
+            throw new InvalidOperationException("Windows canceled the Wi-Fi broadcast.");
+        }
+        return op.GetResults();
+    }
+}
+'@ | Set-Content -LiteralPath $src -Encoding UTF8
+& $csc /nologo /target:library "/out:$dll" "/r:$runtime" "/r:$foundation" $src
+if ($LASTEXITCODE -ne 0) { throw 'Windows could not prepare the hotspot helper.' }
+Add-Type -Path $dll
 function Await($task, $type) {
-  if ($null -eq $task) { throw 'Windows did not return a hotspot result.' }
-  $info = [Windows.Foundation.IAsyncInfo,Windows.Foundation,ContentType=WindowsRuntime]
-  $getStatus = $info.GetMethod('get_Status')
-  $spins = 0
-  do {
-    $status = $getStatus.Invoke($task, @())
-    if ($status.ToString() -ne 'Started') { break }
-    Start-Sleep -Milliseconds 50
-    $spins++
-    if ($spins -gt 600) { throw 'Windows took too long.' }
-  } while ($true)
-  $name = $status.ToString()
-  if ($name -eq 'Error') {
-    $failure = $info.GetMethod('get_ErrorCode').Invoke($task, @())
-    if ($failure) { throw $failure }
-    throw 'Windows could not finish the Wi-Fi broadcast.'
-  }
-  if ($name -eq 'Canceled') { throw 'Windows canceled the Wi-Fi broadcast.' }
-  $closed = [Windows.Foundation.IAsyncOperation`1].MakeGenericType($type)
-  return $closed.GetMethod('GetResults').Invoke($task, @())
+  $method = [ConnectiteAwait].GetMethod('Wait').MakeGenericMethod($type)
+  return $method.Invoke($null, @($task))
 }
 """
 
