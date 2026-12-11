@@ -16,7 +16,7 @@ from netlogic import ShareError, load_settings
 from service import engine_main, launch_detached, read_status, start_sharing, stop_sharing
 from winnet import is_admin, restore_saved, snapshot
 
-APP_VERSION = "v0.8.3"
+APP_VERSION = "v0.8.4"
 
 
 def cmd_check():
