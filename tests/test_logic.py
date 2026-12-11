@@ -239,7 +239,8 @@ def test_tray_icon():
         assert isinstance(action, tuple) and action[0] == "menu"
         ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.WM_CONTEXTMENU)
         assert icon.poll()[0] == "menu"
-        menu = inspect.getsource(ShareWindow._show_tray_menu)
+        menu = inspect.getsource(ShareWindow._tray_menu)
+        assert "Start" in menu and "Stop" in menu
         assert "Help" in menu and "About" in menu and "Quit" in menu
     finally:
         icon.remove()
@@ -255,6 +256,16 @@ def test_protocol_fields_grey():
         window = ShareWindow(root)
         for box in (window.ipv4, window.ipv6, window.stay, window.autostart):
             assert "alternate" not in box.state()
+        window.sharing = False
+        window._busy = False
+        stopped = window._tray_menu()
+        assert str(stopped.entrycget("Start", "state")) == "normal"
+        assert str(stopped.entrycget("Stop", "state")) == "disabled"
+        window.sharing = True
+        running = window._tray_menu()
+        assert str(running.entrycget("Start", "state")) == "disabled"
+        assert str(running.entrycget("Stop", "state")) == "normal"
+        window.sharing = False
         window.ipv4_on.set(True)
         window.ipv6_on.set(True)
         window._sync()
