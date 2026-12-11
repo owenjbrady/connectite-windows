@@ -47,7 +47,7 @@ from netlogic import (
     share_plan,
     wan_iface,
 )
-from window import ShareWindow
+from window import ShareWindow, TrayIcon
 
 
 def fail(message):
@@ -210,13 +210,36 @@ def test_window_contract():
     assert CLOSE_STOPS_SHARE is False
     source = inspect.getsource(ShareWindow.on_close)
     assert "destroy" in source
+    assert "withdraw" in source
     assert "stop_share" not in source
+    quit_source = inspect.getsource(ShareWindow._quit)
+    assert "destroy" in quit_source
+    assert "stop_share" not in quit_source
+    assert "Shell_NotifyIconW" in inspect.getsource(TrayIcon)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "settings.json"
         settings = default_settings()
         settings["ssid"] = "Lab"
         save_settings(settings, path)
         assert load_settings(path)["ssid"] == "Lab"
+
+
+def test_tray_icon():
+    import ctypes
+    from tkinter import Tk
+
+    root = Tk()
+    root.withdraw()
+    icon = TrayIcon(root)
+    try:
+        assert icon.attach() is True
+        icon.set_tip("Connectite is sharing")
+        ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.WM_LBUTTONUP)
+        root.update()
+        assert icon.poll() == "open"
+    finally:
+        icon.remove()
+        root.destroy()
 
 
 def test_protocol_fields_grey():
@@ -330,6 +353,7 @@ def main():
     test_pins_and_wifi()
     test_dhcp_and_dns()
     test_window_contract()
+    test_tray_icon()
     test_protocol_fields_grey()
     test_winrt_await()
     test_installer_contract()
