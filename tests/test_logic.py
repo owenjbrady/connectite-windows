@@ -271,7 +271,8 @@ def test_protocol_fields_grey():
 def test_winrt_await():
     script = winnet._await_script("'ok'\n")
     assert "AsTask" not in script
-    assert "GetResults" in script
+    assert "get_Status" not in script
+    assert "ConnectiteAwait" in script
     result = winnet.run_ps(
         winnet._WINRT_AWAIT
         + r"""
