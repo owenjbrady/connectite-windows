@@ -253,10 +253,12 @@ def test_protocol_fields_grey():
     root.withdraw()
     try:
         window = ShareWindow(root)
-        window.ipv4.state(["selected"])
-        window.ipv6.state(["selected"])
+        for box in (window.ipv4, window.ipv6, window.stay, window.autostart):
+            assert "alternate" not in box.state()
+        window.ipv4_on.set(True)
+        window.ipv6_on.set(True)
         window._sync()
-        window.ipv4.state(["!selected"])
+        window.ipv4_on.set(False)
         window._sync()
         assert str(window.address.cget("state")) == "disabled"
         assert str(window.pool.cget("state")) == "disabled"
@@ -265,13 +267,15 @@ def test_protocol_fields_grey():
         assert str(window.ipv6_choice.cget("state")) == "readonly"
         assert str(window.ipv6_pool.cget("state")) == "readonly"
         assert str(window.dns.cget("state")) == "readonly"
-        window.ipv6.state(["!selected"])
+        window.ipv6_on.set(False)
         window._sync()
         assert str(window.ipv6_choice.cget("state")) == "disabled"
         assert str(window.dns.cget("state")) == "disabled"
-        window.ipv4.state(["selected"])
-        window.ipv6.state(["selected"])
+        window.ipv4_on.set(True)
+        window.ipv6_on.set(True)
         window._sync()
+        for box in (window.ipv4, window.ipv6, window.stay, window.autostart):
+            assert "alternate" not in box.state()
         assert str(window.address.cget("state")) == "readonly"
         assert str(window.ipv6_choice.cget("state")) == "readonly"
         assert str(window.dns.cget("state")) == "readonly"
