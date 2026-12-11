@@ -647,25 +647,49 @@ def stop_hosted():
     _hidden(["netsh", "wlan", "set", "hostednetwork", "mode=disallow"])
 
 
-def _await_script(action):
-    return f"""
+# AsTask refuses the raw WinRT object on some computers
+# ("__ComObject cannot be converted to IAsyncOperation"). Call the interface methods instead.
+_WINRT_AWAIT = r"""
 Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
+[Windows.Foundation.IAsyncInfo,Windows.Foundation,ContentType=WindowsRuntime] | Out-Null
+[Windows.Foundation.IAsyncOperation`1,Windows.Foundation,ContentType=WindowsRuntime] | Out-Null
+function Await($task, $type) {
+  if ($null -eq $task) { throw 'Windows did not return a hotspot result.' }
+  $info = [Windows.Foundation.IAsyncInfo,Windows.Foundation,ContentType=WindowsRuntime]
+  $getStatus = $info.GetMethod('get_Status')
+  $spins = 0
+  do {
+    $status = $getStatus.Invoke($task, @())
+    if ($status.ToString() -ne 'Started') { break }
+    Start-Sleep -Milliseconds 50
+    $spins++
+    if ($spins -gt 600) { throw 'Windows took too long.' }
+  } while ($true)
+  $name = $status.ToString()
+  if ($name -eq 'Error') {
+    $failure = $info.GetMethod('get_ErrorCode').Invoke($task, @())
+    if ($failure) { throw $failure }
+    throw 'Windows could not finish the Wi-Fi broadcast.'
+  }
+  if ($name -eq 'Canceled') { throw 'Windows canceled the Wi-Fi broadcast.' }
+  $closed = [Windows.Foundation.IAsyncOperation`1].MakeGenericType($type)
+  return $closed.GetMethod('GetResults').Invoke($task, @())
+}
+"""
+
+
+def _await_script(action):
+    return (
+        _WINRT_AWAIT
+        + """
 [Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime] | Out-Null
 [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime] | Out-Null
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
-  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-}})[0]
-function Await($task, $type) {{
-  $method = $asTask.MakeGenericMethod($type)
-  $net = $method.Invoke($null, @($task))
-  $net.Wait(-1) | Out-Null
-  $net.Result
-}}
 $profile = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
-if ($null -eq $profile) {{ throw 'Windows has no internet connection to share over Wi-Fi.' }}
+if ($null -eq $profile) { throw 'Windows has no internet connection to share over Wi-Fi.' }
 $manager = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($profile)
-{action}
 """
+        + action
+    )
 
 
 def start_hotspot(ssid, password, band):
