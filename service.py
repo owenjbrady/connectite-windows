@@ -1,4 +1,4 @@
-"""Elevated share engine for Connectite for Windows.
+"""Runs the share, DHCP, the status page, and stay-awake.
 
 The window starts this process with administrator rights and can close
 without stopping it. Stop sharing, or Connectite --restore, returns the
