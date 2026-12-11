@@ -30,7 +30,7 @@ from netlogic import (
 from winnet import snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "1.0"
+APP_VERSION = "v0.8"
 APP_AUTHOR = "Owen Brady"
 
 
@@ -728,7 +728,7 @@ class ShareWindow:
     def _about(self):
         messagebox.showinfo(
             "About Connectite",
-            f"{APP_NAME}\nVersion {APP_VERSION}\nBy {APP_AUTHOR}",
+            f"{APP_NAME}\n{APP_VERSION} beta\nBy {APP_AUTHOR}",
             parent=self.root,
         )
 

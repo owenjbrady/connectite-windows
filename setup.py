@@ -20,7 +20,7 @@ import tempfile
 import winreg
 from pathlib import Path
 
-APP_VERSION = "1.0"
+APP_VERSION = "v0.8"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Connectite"
 FILES = (
     "connectite.py",

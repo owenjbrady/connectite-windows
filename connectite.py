@@ -16,12 +16,12 @@ from netlogic import ShareError, load_settings
 from service import engine_main, launch_detached, read_status, start_sharing, stop_sharing
 from winnet import is_admin, restore_saved, snapshot
 
-APP_VERSION = "1.0"
+APP_VERSION = "v0.8"
 
 
 def cmd_check():
     snap = snapshot()
-    print(f"Connectite for Windows {APP_VERSION}")
+    print(f"Connectite for Windows {APP_VERSION} beta")
     print(f"Python {sys.version.split()[0]}")
     print("Administrator" if is_admin() else "Standard user")
     print(f"Default route adapter {snap.get('default_index') or 'none'}")
