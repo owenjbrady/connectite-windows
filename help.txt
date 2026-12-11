@@ -1,5 +1,5 @@
 Connectite for Windows
-v0.8 beta
+v0.8.2 beta
 Easy software router
 By Owen Brady
 
