@@ -1,4 +1,4 @@
-"""Windows adapter, NAT, firewall, stay-awake, and Wi-Fi broadcast changes.
+"""Reads adapters and applies the Windows network changes.
 
 Read-only calls work without administrator rights. Sharing calls do not.
 """
