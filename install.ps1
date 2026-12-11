@@ -1,4 +1,4 @@
-# Installs Connectite for the current user. No administrator password.
+# Installs Connectite when Python is already installed.
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $setup = Join-Path $here "setup.py"
