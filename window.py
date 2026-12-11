@@ -30,7 +30,7 @@ from netlogic import (
 from winnet import snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8"
+APP_VERSION = "v0.8.2"
 APP_AUTHOR = "Owen Brady"
 
 
