@@ -129,7 +129,7 @@ def as_list(value):
 
 
 def _alias(name):
-    if not re.fullmatch(r"[A-Za-z0-9_ .()\-]{1,64}", name or ""):
+    if not re.fullmatch(r"[A-Za-z0-9_ .()*\-]{1,64}", name or ""):
         raise ShareError("That adapter name cannot be used.")
     return name.replace("'", "''")
 
