@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Connectite for Windows — easy software router. By Owen Brady.
+"""Starts the window, the checks, and sharing from the command line.
 """
 
 from __future__ import annotations
