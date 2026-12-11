@@ -1,6 +1,6 @@
 # Connectite for Windows
 
-Connectite is an easy software router for Windows. It shares the connection this computer already has with other devices.
+Connectite is an easy software router for Windows. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can also take wired internet and make your own wireless network. You're only limited by the adapters connected to this computer.
 
 ## Install
 
