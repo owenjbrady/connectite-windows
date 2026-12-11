@@ -26,7 +26,7 @@ The **WAN** is the connection this computer is already using. That can be Ethern
 
 The **LAN** is the network Connectite sets up for those devices. Use an Ethernet adapter, or have this computer broadcast Wi-Fi. This computer is the gateway. It hands out addresses, names like connectite.lan, a clock, and a status page, and it sends their internet traffic out the WAN.
 
-If you are feeding another router, plug the LAN adapter into that router's WAN port. Use two different adapters when you can. The WAN adapter stays on the network it is already on. The LAN adapter becomes the new network. The computer stays awake the whole time it is routing, even with the lid closed.
+If you are feeding another router, plug the LAN adapter into that router's WAN port. The WAN and the LAN each need their own adapter. The WAN adapter stays on the network it is already on. The LAN adapter becomes the new network. The computer stays awake the whole time it is routing, even with the lid closed.
 
 If you pick no internet, you still get the local network. Devices can reach this computer and each other. They just don't get out to the internet.
 
@@ -42,7 +42,7 @@ The other way around works too. Wi-Fi comes in, and the LAN is an Ethernet adapt
 
 ![Wi-Fi in, and Ethernet out.](docs/images/wifi-to-ethernet.png)
 
-You can use the same Wi-Fi adapter for both. Connectite asks before it drops that Wi-Fi. The hotspot can share the internet only when another adapter, such as Ethernet, is also online.
+Wi-Fi can come in on one adapter while a second adapter broadcasts the LAN. You need an adapter for each. The WAN adapter stays on its network. The other one is the hotspot.
 
 ![Wi-Fi in, and a Wi-Fi hotspot out.](docs/images/wifi-to-wifi.png)
 
@@ -101,7 +101,7 @@ The Wi-Fi name, encryption, and frequency only show up when the LAN is a Wi-Fi a
 
 Connectite tries the Windows hosted network first, so devices get the addresses you picked. If that can't start, and a WAN is connected, it can fall back to the Windows Mobile Hotspot. That fallback is WPA2 only, it needs a /24, and Windows hands out the addresses. A Wi-Fi share with no internet doesn't use that fallback. Use Ethernet if you want a different prefix length.
 
-Broadcasting on the same Wi-Fi adapter as the WAN drops that connection. Use Ethernet for the WAN if you want to keep the internet. Connectite asks before it does that. It also asks before it takes the Ethernet adapter this computer is using for the internet.
+The WAN and the LAN each need their own adapter. If you pick the Ethernet adapter this computer is using for the internet as the LAN, Connectite asks before it takes it.
 
 Turn on **Start sharing when I log in** after you've started a share once. Connectite brings that saved share up when you log in, without opening the window. Windows will ask for administrator approval again.
 
