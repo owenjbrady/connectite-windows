@@ -1,4 +1,4 @@
-"""UDP receive and send that stay on one Windows adapter.
+"""Reads which adapter a packet arrived on.
 
 DHCP broadcasts arrive on every adapter. Replies have to leave on the LAN
 adapter, with the LAN address as their source.
