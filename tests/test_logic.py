@@ -234,9 +234,13 @@ def test_tray_icon():
     try:
         assert icon.attach() is True
         icon.set_tip("Connectite is sharing")
-        ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.WM_LBUTTONUP)
-        root.update()
-        assert icon.poll() == "open"
+        ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.NIN_SELECT)
+        action = icon.poll()
+        assert isinstance(action, tuple) and action[0] == "menu"
+        ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.WM_CONTEXTMENU)
+        assert icon.poll()[0] == "menu"
+        menu = inspect.getsource(ShareWindow._show_tray_menu)
+        assert "Help" in menu and "About" in menu and "Quit" in menu
     finally:
         icon.remove()
         root.destroy()
