@@ -1,12 +1,15 @@
 """The Connectite window.
 
-Closing the window saves the choices and leaves a running share alone.
+Closing the window saves the choices, hides Connectite in the notification
+area, and leaves a running share alone.
 """
 
 from __future__ import annotations
 
+import ctypes
 import os
 import threading
+from ctypes import wintypes
 from pathlib import Path
 from tkinter import Canvas, StringVar, Text, Tk, Toplevel, ttk
 from tkinter import messagebox
@@ -30,8 +33,287 @@ from netlogic import (
 from winnet import snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8.2"
+APP_VERSION = "v0.8.3"
 APP_AUTHOR = "Owen Brady"
+_SHOW_MESSAGE_NAME = "Connectite.Show"
+
+
+class _NOTIFYICONDATAW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("hWnd", wintypes.HWND),
+        ("uID", wintypes.UINT),
+        ("uFlags", wintypes.UINT),
+        ("uCallbackMessage", wintypes.UINT),
+        ("hIcon", wintypes.HICON),
+        ("szTip", wintypes.WCHAR * 128),
+        ("dwState", wintypes.DWORD),
+        ("dwStateMask", wintypes.DWORD),
+        ("szInfo", wintypes.WCHAR * 256),
+        ("uTimeout", wintypes.UINT),
+        ("szInfoTitle", wintypes.WCHAR * 64),
+        ("dwInfoFlags", wintypes.DWORD),
+        ("guidItem", ctypes.c_byte * 16),
+        ("hBalloonIcon", wintypes.HICON),
+    ]
+
+
+class _MSG(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("message", wintypes.UINT),
+        ("wParam", wintypes.WPARAM),
+        ("lParam", wintypes.LPARAM),
+        ("time", wintypes.DWORD),
+        ("pt", wintypes.POINT),
+    ]
+
+
+_HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+
+def _as_int(value):
+    if value is None or value == 0:
+        return 0
+    if isinstance(value, int):
+        return value
+    pointed = getattr(value, "value", None)
+    if isinstance(pointed, int):
+        return pointed
+    try:
+        return int(ctypes.cast(value, ctypes.c_void_p).value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+class TrayIcon:
+    """Notification-area icon. Quit removes it and does not stop a share."""
+
+    WM_NULL = 0
+    WM_LBUTTONUP = 0x0202
+    WM_LBUTTONDBLCLK = 0x0203
+    WM_RBUTTONUP = 0x0205
+    WM_TRAY = 0x8001
+    NIM_ADD = 0
+    NIM_MODIFY = 1
+    NIM_DELETE = 2
+    NIF_MESSAGE = 0x1
+    NIF_ICON = 0x2
+    NIF_TIP = 0x4
+    NIF_SHOWTIP = 0x80
+    WH_GETMESSAGE = 3
+    MF_STRING = 0
+    TPM_RIGHTBUTTON = 0x2
+    TPM_NONOTIFY = 0x80
+    TPM_RETURNCMD = 0x100
+    ID_OPEN = 1
+    ID_QUIT = 2
+
+    def __init__(self, root):
+        self.root = root
+        self.hwnd = None
+        self._hwnd_value = 0
+        self.hicon = None
+        self.hook = None
+        self._proc = None
+        self._data = None
+        self._ready = False
+        self._pending = None
+        self._tip = "Connectite is not sharing"
+        self.show_message = 0
+
+    @property
+    def ready(self):
+        return self._ready
+
+    def attach(self):
+        try:
+            return self._attach()
+        except (OSError, AttributeError, ctypes.ArgumentError):
+            self.remove()
+            return False
+
+    def _attach(self):
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+        kernel32 = ctypes.windll.kernel32
+        self._bind(user32, shell32)
+        self.root.update_idletasks()
+        self._hwnd_value = int(self.root.winfo_id())
+        self.hwnd = wintypes.HWND(self._hwnd_value)
+        icon = Path(__file__).resolve().parent / "connectite.ico"
+        self.hicon = user32.LoadImageW(None, str(icon), 1, 16, 16, 0x10)
+        if not self.hicon or not icon.is_file():
+            self.remove()
+            return False
+        data = _NOTIFYICONDATAW()
+        data.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
+        data.hWnd = self.hwnd
+        data.uID = 1
+        data.uFlags = self.NIF_MESSAGE | self.NIF_ICON | self.NIF_TIP | self.NIF_SHOWTIP
+        data.uCallbackMessage = self.WM_TRAY
+        data.hIcon = self.hicon
+        data.szTip = self._tip
+        if not shell32.Shell_NotifyIconW(self.NIM_ADD, ctypes.byref(data)):
+            self.remove()
+            return False
+        self._data = data
+        self.show_message = user32.RegisterWindowMessageW(_SHOW_MESSAGE_NAME)
+        self._proc = _HOOKPROC(self._hook)
+        self.hook = user32.SetWindowsHookExW(
+            self.WH_GETMESSAGE,
+            self._proc,
+            None,
+            kernel32.GetCurrentThreadId(),
+        )
+        if not self.hook:
+            self.remove()
+            return False
+        self._ready = True
+        return True
+
+    def _bind(self, user32, shell32):
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HICON
+        user32.DestroyIcon.argtypes = [wintypes.HICON]
+        user32.SetWindowsHookExW.argtypes = [ctypes.c_int, _HOOKPROC, ctypes.c_void_p, wintypes.DWORD]
+        user32.SetWindowsHookExW.restype = ctypes.c_void_p
+        user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        user32.CallNextHookEx.restype = ctypes.c_ssize_t
+        user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+        user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+        user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+        user32.RegisterWindowMessageW.restype = wintypes.UINT
+        user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        user32.CreatePopupMenu.restype = wintypes.HMENU
+        user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+        user32.TrackPopupMenu.argtypes = [
+            wintypes.HMENU,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.HWND,
+            ctypes.c_void_p,
+        ]
+        user32.TrackPopupMenu.restype = ctypes.c_int
+        user32.DestroyMenu.argtypes = [wintypes.HMENU]
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(_NOTIFYICONDATAW)]
+        shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+
+    def _hook(self, code, wparam, lparam):
+        try:
+            if code >= 0 and lparam and self._hwnd_value:
+                message = ctypes.cast(lparam, ctypes.POINTER(_MSG)).contents
+                if _as_int(message.hwnd) == self._hwnd_value:
+                    if message.message == self.WM_TRAY:
+                        self._note_click(_as_int(message.lParam) & 0xFFFF)
+                        message.message = self.WM_NULL
+                    elif self.show_message and message.message == self.show_message:
+                        self._pending = "open"
+                        message.message = self.WM_NULL
+        except Exception:
+            pass
+        if not self.hook:
+            return 0
+        return ctypes.windll.user32.CallNextHookEx(self.hook, code, wparam, lparam)
+
+    def _note_click(self, event):
+        if event in (self.WM_LBUTTONUP, self.WM_LBUTTONDBLCLK):
+            self._pending = "open"
+            return
+        if event != self.WM_RBUTTONUP:
+            return
+        point = wintypes.POINT()
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(point))
+        self._pending = ("menu", int(point.x), int(point.y))
+
+    def poll(self):
+        action = self._pending
+        self._pending = None
+        if isinstance(action, tuple) and action and action[0] == "menu":
+            return self._menu(action[1], action[2])
+        return action
+
+    def _menu(self, x, y):
+        user32 = ctypes.windll.user32
+        menu = user32.CreatePopupMenu()
+        try:
+            user32.AppendMenuW(menu, self.MF_STRING, self.ID_OPEN, "Open Connectite")
+            user32.AppendMenuW(menu, self.MF_STRING, self.ID_QUIT, "Quit")
+            user32.SetForegroundWindow(self.hwnd)
+            command = user32.TrackPopupMenu(
+                menu,
+                self.TPM_RIGHTBUTTON | self.TPM_NONOTIFY | self.TPM_RETURNCMD,
+                int(x),
+                int(y),
+                0,
+                self.hwnd,
+                None,
+            )
+            user32.PostMessageW(self.hwnd, self.WM_NULL, 0, 0)
+        finally:
+            if menu:
+                user32.DestroyMenu(menu)
+        if command == self.ID_OPEN:
+            return "open"
+        if command == self.ID_QUIT:
+            return "quit"
+        return None
+
+    def set_tip(self, text):
+        self._tip = (text or "Connectite")[:127]
+        if not self._ready or self._data is None:
+            return
+        self._data.uFlags = self.NIF_TIP | self.NIF_SHOWTIP
+        self._data.szTip = self._tip
+        ctypes.windll.shell32.Shell_NotifyIconW(self.NIM_MODIFY, ctypes.byref(self._data))
+
+    def remove(self):
+        self._ready = False
+        user32 = ctypes.windll.user32
+        if self._data is not None:
+            ctypes.windll.shell32.Shell_NotifyIconW(self.NIM_DELETE, ctypes.byref(self._data))
+            self._data = None
+        if self.hook:
+            user32.UnhookWindowsHookEx(self.hook)
+            self.hook = None
+        self._proc = None
+        if self.hicon:
+            user32.DestroyIcon(self.hicon)
+            self.hicon = None
+        self.hwnd = None
+        self._hwnd_value = 0
+
+
+def _raise_existing():
+    """Show the window that is already open, including one hidden in the tray."""
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowW.restype = wintypes.HWND
+    user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+    user32.RegisterWindowMessageW.restype = wintypes.UINT
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    hwnd = user32.FindWindowW(None, APP_NAME)
+    if not hwnd:
+        return False
+    message = user32.RegisterWindowMessageW(_SHOW_MESSAGE_NAME)
+    if message:
+        user32.PostMessageW(hwnd, message, 0, 0)
+    user32.ShowWindow(hwnd, 5)
+    user32.SetForegroundWindow(hwnd)
+    return True
 
 
 def set_autostart(enabled):
@@ -62,7 +344,9 @@ class ShareWindow:
         self.source_ids = []
         self.target_ids = []
         self.channel_ids = ["0"]
+        self.tray = None
         self.root.title(APP_NAME)
+        self._use_icon()
         self.root.geometry("560x760")
         self.root.minsize(480, 520)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -77,8 +361,77 @@ class ShareWindow:
             self._remember()
         except (OSError, ShareError):
             pass
+        if self.tray and self.tray.ready:
+            self.root.withdraw()
+            return
         self.root.unbind_all("<MouseWheel>")
         self.root.destroy()
+
+    def _use_icon(self):
+        path = Path(__file__).resolve().parent / "connectite.ico"
+        if not path.is_file():
+            return
+        try:
+            self.root.iconbitmap(default=str(path))
+        except Exception:
+            return
+
+    def attach_tray(self):
+        self.tray = TrayIcon(self.root)
+        if not self.tray.attach():
+            self.tray = None
+            return
+        self.root.bind("<Destroy>", self._drop_tray, add="+")
+        self._tray_tip()
+        self._poll_tray()
+
+    def _poll_tray(self):
+        if not self._alive() or not self.tray:
+            return
+        action = self.tray.poll()
+        if action == "open":
+            self._show_window()
+        elif action == "quit":
+            self._quit()
+            return
+        self.root.after(50, self._poll_tray)
+
+    def _show_window(self):
+        if not self._alive():
+            return
+        self.root.deiconify()
+        try:
+            self.root.state("normal")
+        except Exception:
+            pass
+        self.root.lift()
+        try:
+            self.root.focus_force()
+        except Exception:
+            pass
+
+    def _quit(self):
+        try:
+            self._remember()
+        except (OSError, ShareError):
+            pass
+        self.root.unbind_all("<MouseWheel>")
+        self._drop_tray()
+        self.root.destroy()
+
+    def _drop_tray(self, _event=None):
+        tray = self.tray
+        self.tray = None
+        if tray:
+            tray.remove()
+
+    def _tray_tip(self):
+        if not self.tray:
+            return
+        if self.sharing:
+            self.tray.set_tip("Connectite is sharing")
+        else:
+            self.tray.set_tip("Connectite is not sharing")
 
     def _build(self):
         bar = ttk.Frame(self.root)
@@ -653,6 +1006,7 @@ class ShareWindow:
 
     def _apply_status(self, status):
         self.sharing = bool(status and status.get("sharing"))
+        self._tray_tip()
         self._lock(self.sharing)
         if not self.sharing:
             self._show_idle()
@@ -740,6 +1094,9 @@ class ShareWindow:
 
 
 def main():
+    if _raise_existing():
+        return
     root = Tk()
-    ShareWindow(root)
+    window = ShareWindow(root)
+    window.attach_tray()
     root.mainloop()
