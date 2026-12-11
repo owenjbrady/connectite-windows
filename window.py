@@ -33,7 +33,7 @@ from netlogic import (
 from winnet import snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8.3"
+APP_VERSION = "v0.8.4"
 APP_AUTHOR = "Owen Brady"
 _SHOW_MESSAGE_NAME = "Connectite.Show"
 
