@@ -2,7 +2,7 @@
 
 Windows associates .pyw with pythonw.exe. The desktop shortcut also
 names pythonw.exe directly, so the window does not depend on that
-association.
+association. By Owen Brady.
 """
 
 import runpy
