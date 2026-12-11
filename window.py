@@ -11,7 +11,7 @@ import os
 import threading
 from ctypes import wintypes
 from pathlib import Path
-from tkinter import Canvas, Menu, StringVar, Text, Tk, Toplevel, ttk
+from tkinter import BooleanVar, Canvas, Menu, StringVar, Text, Tk, Toplevel, ttk
 from tkinter import messagebox
 
 import service
@@ -33,7 +33,7 @@ from netlogic import (
 from winnet import snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8.5"
+APP_VERSION = "v0.8.6"
 APP_AUTHOR = "Owen Brady"
 _SHOW_MESSAGE_NAME = "Connectite.Show"
 
@@ -530,9 +530,9 @@ class ShareWindow:
         self.password = self._entry(self.wifi, "Hotspot password")
         ttk.Label(self.wifi, text="Windows chooses the channel.").pack(anchor="w", padx=8, pady=(0, 6))
 
-        self.ipv4 = ttk.Checkbutton(self.form, text="IPv4 and DHCP", command=self._sync)
+        self.ipv4, self.ipv4_on = self._checkbox(self.form, "IPv4 and DHCP", self._sync)
         self.ipv4.pack(anchor="w", padx=8)
-        self.ipv6 = ttk.Checkbutton(self.form, text="IPv6 and DHCP", command=self._sync)
+        self.ipv6, self.ipv6_on = self._checkbox(self.form, "IPv6 and DHCP", self._sync)
         self.ipv6.pack(anchor="w", padx=8, pady=(0, 6))
 
         ranges = ttk.LabelFrame(self.form, text="IP range and DNS")
@@ -571,10 +571,10 @@ class ShareWindow:
         self.pin_list = ttk.Label(pins, wraplength=480, justify="left")
         self.pin_list.pack(anchor="w", padx=8, pady=(0, 6))
 
-        self.stay = ttk.Checkbutton(self.form, text="Stay awake while routing", command=self._stay)
+        self.stay, self.stay_on = self._checkbox(self.form, "Stay awake while routing", self._stay)
         self.stay.pack(anchor="w", padx=8)
-        self.autostart = ttk.Checkbutton(
-            self.form, text="Start sharing when I log in", command=self._autostart
+        self.autostart, self.autostart_on = self._checkbox(
+            self.form, "Start sharing when I log in", self._autostart
         )
         self.autostart.pack(anchor="w", padx=8, pady=(0, 8))
 
@@ -608,6 +608,15 @@ class ShareWindow:
         box = ttk.Combobox(frame, state="readonly", values=values)
         box.pack(side="left", fill="x", expand=True)
         return box
+
+    def _checkbox(self, parent, text, command):
+        # A ttk checkbutton starts in the mixed state, which Windows draws as a minus.
+        var = BooleanVar(value=False)
+        box = ttk.Checkbutton(
+            parent, text=text, variable=var, onvalue=True, offvalue=False, command=command
+        )
+        box.state(["!alternate"])
+        return box, var
 
     def _entry(self, parent, title):
         frame = ttk.Frame(parent)
@@ -647,14 +656,12 @@ class ShareWindow:
         self._select_pair(self.ipv6_pool, POOL_OPTIONS, settings.get("ipv6_pool") or "standard")
         self.ipv6_start.insert(0, settings.get("ipv6_start") or "")
         self.ipv6_end.insert(0, settings.get("ipv6_end") or "")
-        if settings.get("ipv4", True):
-            self.ipv4.state(["selected"])
-        if settings.get("ipv6", True):
-            self.ipv6.state(["selected"])
-        if settings.get("stay_awake", True):
-            self.stay.state(["selected"])
-        if settings.get("autostart"):
-            self.autostart.state(["selected"])
+        self.ipv4_on.set(bool(settings.get("ipv4", True)))
+        self.ipv6_on.set(bool(settings.get("ipv6", True)))
+        self.stay_on.set(bool(settings.get("stay_awake", True)))
+        self.autostart_on.set(bool(settings.get("autostart")))
+        for box in (self.ipv4, self.ipv6, self.stay, self.autostart):
+            box.state(["!alternate"])
         self._show_pins()
         self._sync()
 
@@ -741,8 +748,8 @@ class ShareWindow:
     def _apply_protocol_fields(self):
         """Grey the address fields a turned-off protocol will not use."""
         locked = self._fields_locked
-        ipv4_on = (not locked) and ("selected" in self.ipv4.state())
-        ipv6_on = (not locked) and ("selected" in self.ipv6.state())
+        ipv4_on = (not locked) and bool(self.ipv4_on.get())
+        ipv6_on = (not locked) and bool(self.ipv6_on.get())
         for widget in (self.address, self.address_custom, self.pool, self.dhcp_start, self.dhcp_end):
             self._set_row(widget, ipv4_on)
         for widget in (self.ipv6_choice, self.ipv6_custom, self.ipv6_pool, self.ipv6_start, self.ipv6_end):
@@ -750,7 +757,7 @@ class ShareWindow:
         dns_on = (not locked) and (ipv4_on or ipv6_on)
         self._set_row(self.dns, dns_on)
         self._set_row(self.dns_custom, dns_on)
-        pins_on = "selected" in self.ipv4.state()
+        pins_on = bool(self.ipv4_on.get())
         for widget in (self.pin_mac, self.pin_ip, self.pin_name):
             self._set_row(widget, pins_on)
         pin_state = "normal" if pins_on else "disabled"
@@ -793,8 +800,8 @@ class ShareWindow:
         settings = {
             "source": self._source_id() or "none",
             "target": self._target_id(),
-            "ipv4": "selected" in self.ipv4.state(),
-            "ipv6": "selected" in self.ipv6.state(),
+            "ipv4": bool(self.ipv4_on.get()),
+            "ipv6": bool(self.ipv6_on.get()),
             "address": self._address_text(),
             "dhcp_pool": self._pair_id(self.pool, POOL_OPTIONS),
             "dhcp_start": self.dhcp_start.get().strip(),
@@ -811,8 +818,8 @@ class ShareWindow:
             "security": self._pair_id(self.security, SECURITY_OPTIONS),
             "band": self._pair_id(self.band, BAND_OPTIONS),
             "channel": channel,
-            "autostart": "selected" in self.autostart.state(),
-            "stay_awake": "selected" in self.stay.state(),
+            "autostart": bool(self.autostart_on.get()),
+            "stay_awake": bool(self.stay_on.get()),
             "reservations": list(self.settings.get("reservations") or []),
         }
         save_settings(settings)
@@ -879,7 +886,7 @@ class ShareWindow:
             return
         if not self.sharing:
             return
-        enabled = "selected" in self.stay.state()
+        enabled = bool(self.stay_on.get())
 
         def work():
             try:
@@ -892,7 +899,7 @@ class ShareWindow:
     def _autostart(self):
         try:
             self._remember()
-            set_autostart("selected" in self.autostart.state())
+            set_autostart(bool(self.autostart_on.get()))
         except (OSError, ShareError) as exc:
             self._show_error(str(exc))
 
@@ -1105,9 +1112,11 @@ class ShareWindow:
             box.configure(state=combo_state)
         for entry in (self.ssid, self.password):
             entry.configure(state=entry_state)
-        check = "disabled" if locked else "normal"
-        self.ipv4.configure(state=check)
-        self.ipv6.configure(state=check)
+        flag = "disabled" if locked else "!disabled"
+        for box in (self.ipv4, self.ipv6):
+            box.state([flag, "!alternate"])
+        for box in (self.stay, self.autostart):
+            box.state(["!alternate"])
         self._apply_protocol_fields()
         if not self._busy:
             self.button.configure(state="normal")
