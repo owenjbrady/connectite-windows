@@ -1,4 +1,4 @@
-"""The status page served at http://connectite.lan/."""
+"""The status page served on the LAN."""
 
 from __future__ import annotations
 
