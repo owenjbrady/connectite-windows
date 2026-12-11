@@ -1,5 +1,5 @@
 Connectite for Windows
-v0.8.3 beta
+v0.8.4 beta
 Easy software router
 By Owen Brady
 
@@ -39,9 +39,9 @@ Press Start sharing. Windows asks for administrator approval the first time, and
 
 Stay awake while routing keeps this computer awake, including with the lid closed, until you press Stop sharing. Closing the window hides Connectite in the notification area and leaves the router running. Open it from that icon. Quit closes the window and still leaves the router running. Press Stop sharing when you want the LAN adapter to go back to a normal DHCP client.
 
-Select a device and pin it to keep that address. A name such as asus is reached as asus.lan. connectite.lan is this computer. The LAN is offered the time from this computer. Pins, names, and the clock apply the next time sharing starts.
+Select a device and pin it to keep that address. A name such as asus is reached as asus.lan. connectite.lan is this computer. Pins and names apply the next time sharing starts.
 
-Closing the window hides Connectite in the notification area and leaves sharing running. It does not stop the router, the DHCP service, the status page, or the clock. Quit does the same. Removing Connectite also leaves a running share up. Press Stop sharing first.
+Closing the window hides Connectite in the notification area and leaves sharing running. It does not stop the router, the DHCP service, or the status page. Quit does the same. Removing Connectite also leaves a running share up. Press Stop sharing first.
 
 Stop sharing turns the LAN adapter back into a DHCP client. It does not put back an address that was typed in by hand before.
 
