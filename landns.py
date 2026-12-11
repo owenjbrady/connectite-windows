@@ -1,4 +1,4 @@
-"""DNS answers for connectite.lan and pinned names.
+"""Answers connectite.lan and pinned device names.
 
 Other names are left for the share process to forward.
 """
