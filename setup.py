@@ -1,4 +1,4 @@
-"""Install Connectite for the current user.
+"""Copies Connectite into your programs folder and adds the shortcuts.
 
 The program files go in %LOCALAPPDATA%\\Programs\\Connectite. Shortcuts on
 the desktop and in the Start menu open pythonw.exe, so no command window
