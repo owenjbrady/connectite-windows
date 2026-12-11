@@ -1,4 +1,4 @@
-"""Logic tests for Connectite for Windows.
+"""Checks addresses, the window rules, and the installer.
 
 These tests do not change the network and do not start a share.
 """
