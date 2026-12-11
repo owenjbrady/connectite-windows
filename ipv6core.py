@@ -1,4 +1,4 @@
-"""IPv6 addresses, router advertisements, and DHCPv6 replies.
+"""IPv6 addresses, router advertisements, and DHCPv6.
 
 The packet rules match Connectite for Linux 1.3. This module does not open
 sockets or change Windows routes.
