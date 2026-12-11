@@ -300,6 +300,14 @@ def test_installer_contract():
     assert "stop_share" not in script.lower()
     assert "/quiet" in script
     assert "Settings stay on this computer." in script
+    assert script.index("MsgBox") < script.index("CopyFile")
+    runs = [line.strip() for line in script.splitlines() if "shell.Run" in line]
+    assert len(runs) == 2
+    assert any("//B" in line and "/quiet" in line for line in runs)
+    assert any("//B" not in line and "/go" in line for line in runs)
+    registered = inspect.getsource(setup.write_uninstall_key)
+    assert 'wscript.exe "{vbs}"' in registered
+    assert 'wscript.exe //B "{vbs}"\',' not in registered
     for function in (winnet.run_ps, winnet._run, winnet._hidden, service.publish_status, lock_to_user):
         assert "CREATE_NO_WINDOW" in inspect.getsource(function)
 
