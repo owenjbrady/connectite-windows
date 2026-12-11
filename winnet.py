@@ -647,8 +647,8 @@ def stop_hosted():
     _hidden(["netsh", "wlan", "set", "hostednetwork", "mode=disallow"])
 
 
-# PowerShell cannot cast the raw WinRT object to IAsyncOperation on some computers.
-# The helper takes object, then C# does the cast.
+# ConfigureAccessPointAsync returns IAsyncAction, not a tethering result.
+# Casting that object to IAsyncOperation fails on the computers that run the hotspot.
 _WINRT_AWAIT = r"""
 Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
 $framework = if ([Environment]::Is64BitProcess) { 'Framework64' } else { 'Framework' }
@@ -659,6 +659,7 @@ if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSyste
   $metaRoot = Join-Path $env:WINDIR 'Sysnative\WinMetadata'
 }
 $foundation = Join-Path $metaRoot 'Windows.Foundation.winmd'
+$networking = Join-Path $metaRoot 'Windows.Networking.winmd'
 if (-not (Test-Path -LiteralPath $csc) -or -not (Test-Path -LiteralPath $foundation)) {
   throw 'Windows could not prepare the hotspot helper.'
 }
@@ -668,22 +669,64 @@ $src = Join-Path $env:TEMP 'ConnectiteAwait.cs'
 using System;
 using System.Threading;
 using Windows.Foundation;
+using Windows.Networking.NetworkOperators;
 
 public static class ConnectiteAwait
 {
     public static T Wait<T>(object operation)
     {
-        if (operation == null)
-        {
-            throw new InvalidOperationException("Windows did not return a hotspot result.");
-        }
         IAsyncOperation<T> op = operation as IAsyncOperation<T>;
         if (op == null)
         {
-            throw new InvalidOperationException("Windows returned a hotspot result Connectite could not read (" + operation.GetType().FullName + ").");
+            throw new InvalidOperationException("Windows returned a result Connectite could not read (" + NameOf(operation) + ").");
         }
+        WaitDone(op);
+        return op.GetResults();
+    }
+
+    public static void WaitAction(object operation)
+    {
+        IAsyncAction action = operation as IAsyncAction;
+        if (action == null)
+        {
+            throw new InvalidOperationException("Windows returned a hotspot action Connectite could not read (" + NameOf(operation) + ").");
+        }
+        WaitDone(action);
+        action.GetResults();
+    }
+
+    public static string WaitHotspot(object operation)
+    {
+        IAsyncOperation<NetworkOperatorTetheringOperationResult> op =
+            operation as IAsyncOperation<NetworkOperatorTetheringOperationResult>;
+        if (op == null)
+        {
+            throw new InvalidOperationException("Windows returned a hotspot result Connectite could not read (" + NameOf(operation) + ").");
+        }
+        WaitDone(op);
+        NetworkOperatorTetheringOperationResult result = op.GetResults();
+        string status = result.Status.ToString();
+        string detail = result.AdditionalErrorMessage;
+        if (status != "Success" && status != "AlreadyOn" && !string.IsNullOrEmpty(detail))
+        {
+            return status + " (" + detail + ")";
+        }
+        return status;
+    }
+
+    static string NameOf(object operation)
+    {
+        if (operation == null)
+        {
+            return "null";
+        }
+        return operation.GetType().FullName;
+    }
+
+    static void WaitDone(IAsyncInfo info)
+    {
         int spins = 0;
-        while (op.Status == AsyncStatus.Started)
+        while (info.Status == AsyncStatus.Started)
         {
             if (spins > 600)
             {
@@ -692,29 +735,36 @@ public static class ConnectiteAwait
             Thread.Sleep(50);
             spins++;
         }
-        if (op.Status == AsyncStatus.Error)
+        if (info.Status == AsyncStatus.Error)
         {
-            Exception error = op.ErrorCode;
+            Exception error = info.ErrorCode;
             if (error != null)
             {
                 throw error;
             }
             throw new InvalidOperationException("Windows could not finish the Wi-Fi broadcast.");
         }
-        if (op.Status == AsyncStatus.Canceled)
+        if (info.Status == AsyncStatus.Canceled)
         {
             throw new InvalidOperationException("Windows canceled the Wi-Fi broadcast.");
         }
-        return op.GetResults();
     }
 }
 '@ | Set-Content -LiteralPath $src -Encoding UTF8
-& $csc /nologo /target:library "/out:$dll" "/r:$runtime" "/r:$foundation" $src
+& $csc /nologo /target:library "/out:$dll" "/r:$runtime" "/r:$foundation" "/r:$networking" $src
 if ($LASTEXITCODE -ne 0) { throw 'Windows could not prepare the hotspot helper.' }
 Add-Type -Path $dll
 function Await($task, $type) {
   $method = [ConnectiteAwait].GetMethod('Wait').MakeGenericMethod($type)
   return $method.Invoke($null, @($task))
+}
+function AwaitAction($task) {
+  if ($null -eq $task) { throw 'Windows did not return a hotspot action.' }
+  [ConnectiteAwait]::WaitAction($task)
+}
+function AwaitHotspot($task) {
+  if ($null -eq $task) { throw 'Windows did not return a hotspot result.' }
+  return [ConnectiteAwait]::WaitHotspot($task)
 }
 """
 
@@ -746,10 +796,9 @@ $config.Passphrase = '{safe_pass}'
 if ({band_value} -eq 1) {{ $config.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::TwoPointFourGigahertz }}
 elseif ({band_value} -eq 2) {{ $config.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::FiveGigahertz }}
 else {{ $config.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::Auto }}
-$configured = Await ($manager.ConfigureAccessPointAsync($config)) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
-if ($configured.Status.ToString() -ne 'Success') {{ throw ('Windows could not set the Wi-Fi broadcast: ' + $configured.Status) }}
-$started = Await ($manager.StartTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
-if ($started.Status.ToString() -ne 'Success') {{ throw ('Windows could not start the Wi-Fi broadcast: ' + $started.Status) }}
+AwaitAction ($manager.ConfigureAccessPointAsync($config))
+$started = AwaitHotspot ($manager.StartTetheringAsync())
+if ($started -ne 'Success' -and $started -ne 'AlreadyOn') {{ throw ('Windows could not start the Wi-Fi broadcast: ' + $started) }}
 'ok'
 """
         ),
@@ -762,7 +811,7 @@ def stop_hotspot():
         run_ps(
             _await_script(
                 """
-Await ($manager.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]) | Out-Null
+AwaitHotspot ($manager.StopTetheringAsync()) | Out-Null
 'ok'
 """
             ),
