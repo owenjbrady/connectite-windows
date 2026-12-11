@@ -1,6 +1,6 @@
 # Connectite for Windows
 
-Connectite is an easy software router for Windows. This is v0.8.3, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
+Connectite is an easy software router for Windows. This is v0.8.4, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
 
 ## Install
 
@@ -24,7 +24,7 @@ You pick a WAN and a LAN, then start sharing.
 
 The **WAN** is the connection this computer is already using. That can be Ethernet, Wi-Fi, or no internet at all. Pick it first. Traffic from the other devices goes out that way.
 
-The **LAN** is the network Connectite sets up for those devices. Use an Ethernet adapter, or have this computer broadcast Wi-Fi. This computer is the gateway. It hands out addresses, names like connectite.lan, a clock, and a status page, and it sends their internet traffic out the WAN.
+The **LAN** is the network Connectite sets up for those devices. Use an Ethernet adapter, or have this computer broadcast Wi-Fi. This computer is the gateway. It hands out addresses, names like connectite.lan, and a status page, and it sends their internet traffic out the WAN.
 
 If you are feeding another router, plug the LAN adapter into that router's WAN port. The WAN and the LAN each need their own adapter. The WAN adapter stays on the network it is already on. The LAN adapter becomes the new network. The computer stays awake the whole time it is routing, even with the lid closed.
 
@@ -75,7 +75,7 @@ Open **Connectite** from the desktop shortcut or the Start menu.
 
 Pick the WAN first, then the LAN, then press **Start sharing**. No internet is fine for the WAN. The LAN still comes up as a private network. To feed another router, plug the LAN adapter into that router's WAN port.
 
-You can pin a device so it keeps the same address, and give it a name like asus.lan. **Stay awake while routing** keeps the computer from sleeping when you close the lid. Closing the window hides Connectite in the notification area and leaves the router, DHCP, the status page, and the clock running. Quit does the same. **Stop sharing** puts the LAN adapter back on DHCP. It doesn't bring back an address you had set by hand.
+You can pin a device so it keeps the same address, and give it a name like asus.lan. **Stay awake while routing** keeps the computer from sleeping when you close the lid. Closing the window hides Connectite in the notification area and leaves the router, DHCP, and the status page running. Quit does the same. **Stop sharing** puts the LAN adapter back on DHCP. It doesn't bring back an address you had set by hand.
 
 ### Status page
 
