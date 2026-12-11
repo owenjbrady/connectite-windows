@@ -1,3 +1,4 @@
+# Keeps Python cache, logs, and the built setup program out of git.
 __pycache__/
 *.pyc
 .venv/
