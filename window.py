@@ -1,4 +1,4 @@
-"""Connectite for Windows window.
+"""The Connectite window.
 
 Closing the window saves the choices and leaves a running share alone.
 """
