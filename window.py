@@ -33,7 +33,7 @@ from netlogic import (
 from winnet import snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8.6"
+APP_VERSION = "v0.8.7"
 APP_AUTHOR = "Owen Brady"
 _SHOW_MESSAGE_NAME = "Connectite.Show"
 
@@ -428,12 +428,7 @@ class ShareWindow:
         self.root.after(50, self._poll_tray)
 
     def _show_tray_menu(self, x, y):
-        menu = Menu(self.root, tearoff=0)
-        menu.add_command(label="Open", command=self._show_window)
-        menu.add_command(label="Help", command=self._tray_help)
-        menu.add_command(label="About", command=self._tray_about)
-        menu.add_separator()
-        menu.add_command(label="Quit", command=self._quit)
+        menu = self._tray_menu()
         try:
             menu.tk_popup(int(x), int(y))
         finally:
@@ -441,6 +436,38 @@ class ShareWindow:
                 menu.grab_release()
             except Exception:
                 pass
+
+    def _tray_menu(self):
+        menu = Menu(self.root, tearoff=0)
+        running = self.sharing or self._busy
+        menu.add_command(
+            label="Start",
+            command=self._tray_start,
+            state="disabled" if running else "normal",
+        )
+        menu.add_command(
+            label="Stop",
+            command=self._tray_stop,
+            state="normal" if self.sharing and not self._busy else "disabled",
+        )
+        menu.add_separator()
+        menu.add_command(label="Open", command=self._show_window)
+        menu.add_command(label="Help", command=self._tray_help)
+        menu.add_command(label="About", command=self._tray_about)
+        menu.add_separator()
+        menu.add_command(label="Quit", command=self._quit)
+        return menu
+
+    def _tray_start(self):
+        if self.sharing or self._busy:
+            return
+        self._show_window()
+        self._on_button()
+
+    def _tray_stop(self):
+        if not self.sharing or self._busy:
+            return
+        self._on_button()
 
     def _tray_help(self):
         self._show_window()
