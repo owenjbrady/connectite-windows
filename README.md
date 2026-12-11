@@ -1,6 +1,6 @@
 # Connectite for Windows
 
-Connectite is an easy software router for Windows. This is v0.8.2, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
+Connectite is an easy software router for Windows. This is v0.8.3, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
 
 ## Install
 
@@ -30,7 +30,7 @@ If you are feeding another router, plug the LAN adapter into that router's WAN p
 
 If you pick no internet, you still get the local network. Devices can reach this computer and each other. They just don't get out to the internet.
 
-Windows asks you to approve it as administrator. Closing the window doesn't stop a share that's running. Open Connectite again and press **Stop sharing** when you want it down. That puts the LAN adapter back on DHCP.
+Windows asks you to approve it as administrator. Closing the window hides Connectite in the notification area and doesn't stop a share that's running. Open it from the icon. Quit closes the window and still doesn't stop the share. Press **Stop sharing** when you want it down. That puts the LAN adapter back on DHCP.
 
 ## Screenshots
 
@@ -75,7 +75,7 @@ Open **Connectite** from the desktop shortcut or the Start menu.
 
 Pick the WAN first, then the LAN, then press **Start sharing**. No internet is fine for the WAN. The LAN still comes up as a private network. To feed another router, plug the LAN adapter into that router's WAN port.
 
-You can pin a device so it keeps the same address, and give it a name like asus.lan. **Stay awake while routing** keeps the computer from sleeping when you close the lid. Closing the window leaves the router, DHCP, the status page, and the clock running. **Stop sharing** puts the LAN adapter back on DHCP. It doesn't bring back an address you had set by hand.
+You can pin a device so it keeps the same address, and give it a name like asus.lan. **Stay awake while routing** keeps the computer from sleeping when you close the lid. Closing the window hides Connectite in the notification area and leaves the router, DHCP, the status page, and the clock running. Quit does the same. **Stop sharing** puts the LAN adapter back on DHCP. It doesn't bring back an address you had set by hand.
 
 ### Status page
 
