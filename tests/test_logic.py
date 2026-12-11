@@ -272,13 +272,25 @@ def test_winrt_await():
     script = winnet._await_script("'ok'\n")
     assert "AsTask" not in script
     assert "get_Status" not in script
-    assert "ConnectiteAwait" in script
+    assert "AwaitAction" in script
+    assert "AwaitHotspot" in script
+    start = inspect.getsource(winnet.start_hotspot)
+    assert "AwaitAction ($manager.ConfigureAccessPointAsync" in start
+    assert "AwaitHotspot ($manager.StartTetheringAsync" in start
+    assert "NetworkOperatorTetheringOperationResult" not in start
+    stop = inspect.getsource(winnet.stop_hotspot)
+    assert "AwaitHotspot ($manager.StopTetheringAsync" in stop
     result = winnet.run_ps(
         winnet._WINRT_AWAIT
         + r"""
 [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null
 $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('C:\Windows\notepad.exe')) ([Windows.Storage.StorageFile])
 if ($file.Name -ne 'notepad.exe') { throw 'WinRT await returned the wrong file.' }
+$asAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsAsyncAction' -and $_.GetParameters().Count -eq 1
+})[0]
+$action = $asAction.Invoke($null, @([System.Threading.Tasks.Task]::CompletedTask))
+AwaitAction $action
 'ok'
 """
     )
