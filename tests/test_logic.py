@@ -1,0 +1,229 @@
+"""Logic tests for Connectite for Windows.
+
+These tests do not change the network and do not start a share.
+"""
+
+from __future__ import annotations
+
+import inspect
+import ipaddress
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import dhcp4
+import ipv6core
+import landns
+import service
+from netlogic import (
+    CLOSE_STOPS_SHARE,
+    ShareError,
+    address_overlaps,
+    check_wifi,
+    default_settings,
+    dhcp_bounds,
+    dns_servers,
+    effective_ipv6_mode,
+    format_bytes,
+    format_dns_choice,
+    ipv6_choice,
+    ipv6_pool_bounds,
+    load_settings,
+    network_preview,
+    normalize_band,
+    normalize_channel,
+    normalize_reservations,
+    normalize_security,
+    parse_ipv6_prefix,
+    parse_share_address,
+    save_settings,
+    share_plan,
+    wan_iface,
+)
+from window import ShareWindow
+
+
+def fail(message):
+    raise SystemExit(message)
+
+
+def expect_error(func, message):
+    try:
+        func()
+    except ShareError:
+        return
+    fail(message)
+
+
+def yiaddr(packet):
+    return str(ipaddress.IPv4Address(packet[16:20]))
+
+
+def dns_query(name, qtype=1, qid=0x1234):
+    header = struct.pack("!HHHHHH", qid, 0, 1, 0, 0, 0)
+    body = b""
+    for label in name.split("."):
+        raw = label.encode("ascii")
+        body += bytes([len(raw)]) + raw
+    body += b"\x00" + struct.pack("!HH", qtype, 1)
+    return header + body
+
+
+def test_addresses():
+    assert parse_share_address("10.42.0.1/24") == "10.42.0.1/24"
+    assert dhcp_bounds("10.42.0.1/24") == (
+        ipaddress.IPv4Address("10.42.0.10"),
+        ipaddress.IPv4Address("10.42.0.254"),
+    )
+    assert dhcp_bounds("10.42.0.1/24", "wide") == (
+        ipaddress.IPv4Address("10.42.0.2"),
+        ipaddress.IPv4Address("10.42.0.254"),
+    )
+    assert dhcp_bounds("10.42.0.1/24", "small") == (
+        ipaddress.IPv4Address("10.42.0.10"),
+        ipaddress.IPv4Address("10.42.0.29"),
+    )
+    assert dhcp_bounds("10.42.0.1/24", "custom", "10.42.0.20", "10.42.0.40") == (
+        ipaddress.IPv4Address("10.42.0.20"),
+        ipaddress.IPv4Address("10.42.0.40"),
+    )
+    expect_error(lambda: dhcp_bounds("10.42.0.1/24", "custom", "10.42.0.1", "10.42.0.20"), "gateway was accepted")
+    expect_error(lambda: dhcp_bounds("10.42.0.1/24", "custom", "10.42.0.0", "10.42.0.20"), "network address was accepted")
+    expect_error(lambda: parse_share_address("10.42.0.0/24"), "network address was accepted")
+    v4, v6 = dns_servers("cloudflare")
+    assert v4 == ["1.1.1.1", "1.0.0.1"]
+    assert v6[0].startswith("2606:")
+    assert dns_servers("auto") == ([], [])
+    assert dns_servers("custom", "9.9.9.9, 2620:fe::fe") == (["9.9.9.9"], ["2620:fe::fe"])
+    expect_error(lambda: dns_servers("custom", "resolver.example"), "a host name was accepted as DNS")
+    preview = network_preview("192.168.137.1/24", "standard", "", "", "google", "")
+    assert "192.168.137.1/24" in preview and "8.8.8.8" in preview
+    assert format_bytes(1500) == "1.5 KB"
+    assert format_dns_choice([], []) == "This computer"
+    assert format_dns_choice(["1.1.1.1", "1.0.0.1"], []) == "1.1.1.1, 1.0.0.1"
+    assert address_overlaps("10.42.0.1/24", ["10.5.0.0/16", "192.168.1.0/24"]) == ""
+    assert address_overlaps("10.5.1.1/24", ["10.5.0.0/16"]) == "10.5.0.0/16"
+    assert address_overlaps("192.168.1.20/24", ["192.168.1.0/24"]) == "192.168.1.0/24"
+
+
+def test_ipv6_choices():
+    assert parse_ipv6_prefix("fd42:4242:4242::/64") == "fd42:4242:4242::1/64"
+    assert ipv6_choice("auto") == ""
+    assert ipv6_pool_bounds("", "standard") == (0x100, 0x1FF)
+    assert ipv6_pool_bounds("fd42:4242:4242::1/64", "wide") == (0x2, 0xFFFF)
+    assert ipv6_pool_bounds("fd42:4242:4242::1/64", "small") == (0x100, 0x113)
+    assert ipv6_pool_bounds("fd42:4242:4242::1/64", "custom", "::20", "::40") == (0x20, 0x40)
+    expect_error(
+        lambda: ipv6_pool_bounds("fd42:4242:4242::1/64", "custom", "::1", "::20"),
+        "IPv6 gateway was accepted",
+    )
+    expect_error(lambda: parse_ipv6_prefix("fe80::1/64"), "link-local IPv6 prefix was accepted")
+    assert wan_iface("none") == ""
+    assert wan_iface("ethernet:4") == "ethernet:4"
+    assert effective_ipv6_mode("auto", "none") == "fd42:4242:4242::1/64"
+    assert effective_ipv6_mode("auto", "ethernet:4") == "auto"
+    ipv6core.self_test()
+
+
+def test_pins_and_wifi():
+    pinned = normalize_reservations(
+        [{"mac": "02-11-22-33-44-55", "ip": "10.42.0.50", "name": "asus"}],
+        "10.42.0.1/24",
+    )
+    assert pinned == [{"mac": "02:11:22:33:44:55", "ip": "10.42.0.50", "name": "asus"}]
+    expect_error(
+        lambda: normalize_reservations(
+            [{"mac": "02:11:22:33:44:55", "ip": "10.42.0.1", "name": "gw"}],
+            "10.42.0.1/24",
+        ),
+        "the gateway was accepted as a pinned address",
+    )
+    assert normalize_security("WPA3") == "wpa3"
+    assert normalize_band("5 GHz") == "a"
+    assert normalize_band("2.4 GHz") == "bg"
+    assert normalize_channel("auto", "36") == ("a", 36)
+    expect_error(lambda: normalize_channel("bg", "36"), "channel 36 was accepted on 2.4 GHz")
+    expect_error(lambda: check_wifi("Connectite", "wpa2", "short", "auto", "0"), "a short password was accepted")
+    assert service.wifi_share_error("wpa3", True, 24, 4, 2, True, True) == "Windows can only broadcast WPA2 Personal."
+    assert "local-only" in service.wifi_share_error("wpa2", True, 24, 0, 2, False, False)
+    assert "/24" in service.wifi_share_error("wpa2", True, 16, 4, 2, True, False)
+    assert service.wifi_share_error("wpa2", True, 24, 4, 2, True, False) == ""
+    settings = default_settings()
+    settings["source"] = "none"
+    settings["target"] = "ethernet:1"
+    plan = share_plan(settings)
+    assert plan["address"] == "10.42.0.1/24"
+    assert plan["dhcp_start"] == "10.42.0.10"
+    assert plan["dhcp_end"] == "10.42.0.254"
+    assert plan["ipv6_prefix"] == "fd42:4242:4242::1/64"
+    settings["source"] = "ethernet:4"
+    settings["ipv6_prefix"] = "auto"
+    assert share_plan(settings)["ipv6_prefix"] == ""
+
+
+def test_dhcp_and_dns():
+    server = dhcp4.Server(
+        "10.42.0.1",
+        24,
+        "10.42.0.10",
+        "10.42.0.254",
+        ["10.42.0.1"],
+        reservations=[{"mac": "02:11:22:33:44:55", "ip": "10.42.0.50", "name": "asus"}],
+        ifindex=4,
+    )
+    discover = dhcp4.build_discover("02:aa:00:00:00:01")
+    assert server.handle(discover, 9) is None
+    offer = server.handle(discover, 0)
+    assert offer is not None
+    assert yiaddr(offer) != "10.42.0.1"
+    assert "10.42.0.10" <= yiaddr(offer) <= "10.42.0.254"
+    pinned = server.handle(dhcp4.build_discover("02:11:22:33:44:55"), None)
+    assert yiaddr(pinned) == "10.42.0.50"
+    request = dhcp4.build_client("02:aa:00:00:00:01", dhcp4.REQUEST, requested=yiaddr(offer), server_id="10.42.0.1")
+    ack = server.handle(request, 4)
+    assert ack is not None and yiaddr(ack) == yiaddr(offer)
+    nak = server.handle(
+        dhcp4.build_client("02:11:22:33:44:55", dhcp4.REQUEST, requested="10.42.0.10", server_id="10.42.0.1"),
+        4,
+    )
+    assert nak[240:243] == bytes([53, 1, dhcp4.NAK])
+    informed = server.handle(dhcp4.build_client("02:aa:00:00:00:09", dhcp4.INFORM), 4)
+    assert informed[240:243] == bytes([53, 1, dhcp4.ACK])
+    records = landns.local_records("10.42.0.1", "fd42:4242:4242::1", [])
+    known = landns.local_reply(dns_query("connectite.lan"), records)
+    assert known is not None and ipaddress.IPv4Address("10.42.0.1").packed in known
+    missing = landns.local_reply(dns_query("missing.lan"), records)
+    assert missing is not None and struct.unpack_from("!H", missing, 2)[0] & 0x000F == 3
+    empty = landns.local_reply(dns_query("connectite.lan", 16), records)
+    assert empty is not None and struct.unpack_from("!H", empty, 2)[0] & 0x000F == 0
+    assert landns.local_reply(dns_query("example.com"), records) is None
+
+
+def test_window_contract():
+    assert CLOSE_STOPS_SHARE is False
+    source = inspect.getsource(ShareWindow.on_close)
+    assert "destroy" in source
+    assert "stop_share" not in source
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "settings.json"
+        settings = default_settings()
+        settings["ssid"] = "Lab"
+        save_settings(settings, path)
+        assert load_settings(path)["ssid"] == "Lab"
+
+
+def main():
+    test_addresses()
+    test_ipv6_choices()
+    test_pins_and_wifi()
+    test_dhcp_and_dns()
+    test_window_contract()
+    print("ok")
+
+
+if __name__ == "__main__":
+    main()

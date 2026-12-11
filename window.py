@@ -1,0 +1,723 @@
+"""Connectite for Windows window.
+
+Closing the window saves the choices and leaves a running share alone.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+from tkinter import Canvas, StringVar, Text, Tk, Toplevel, ttk
+from tkinter import messagebox
+
+import service
+from netlogic import (
+    ADDRESS_PRESETS,
+    BAND_24,
+    BAND_5,
+    BAND_OPTIONS,
+    DNS_OPTIONS,
+    IPV6_PRESETS,
+    POOL_OPTIONS,
+    SECURITY_OPTIONS,
+    ShareError,
+    load_settings,
+    network_preview,
+    normalize_reservations,
+    save_settings,
+)
+from winnet import snapshot
+
+APP_NAME = "Connectite for Windows"
+APP_VERSION = "1.0"
+APP_AUTHOR = "Owen Brady"
+
+
+def set_autostart(enabled):
+    folder = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    path = folder / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Connectite.vbs"
+    if not enabled:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    command = f'"{service.pythonw()}" "{service.app_script()}" --start'
+    literal = command.replace('"', '""')
+    path.write_text(
+        'Set shell = CreateObject("Wscript.Shell")\r\n'
+        f'shell.Run "{literal}", 0, False\r\n',
+        encoding="utf-8",
+    )
+
+
+class ShareWindow:
+    def __init__(self, root: Tk):
+        self.root = root
+        self.settings = load_settings()
+        self.sharing = False
+        self._busy = False
+        self._refreshing = False
+        self.default_index = 0
+        self.source_ids = []
+        self.target_ids = []
+        self.channel_ids = ["0"]
+        self.root.title(APP_NAME)
+        self.root.geometry("560x760")
+        self.root.minsize(480, 520)
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.subtitle = StringVar(value="Not sharing")
+        self._build()
+        self._load_form()
+        self._ticks = 0
+        self.root.after(200, self._schedule)
+
+    def on_close(self):
+        try:
+            self._remember()
+        except (OSError, ShareError):
+            pass
+        self.root.unbind_all("<MouseWheel>")
+        self.root.destroy()
+
+    def _build(self):
+        bar = ttk.Frame(self.root)
+        bar.pack(fill="x", padx=12, pady=(10, 0))
+        ttk.Label(bar, text=APP_NAME, font=("Segoe UI", 14, "bold")).pack(side="left")
+        ttk.Button(bar, text="About", command=self._about).pack(side="right")
+        ttk.Button(bar, text="Help", command=self._help).pack(side="right", padx=(0, 6))
+        ttk.Label(self.root, textvariable=self.subtitle).pack(anchor="w", padx=12)
+
+        self.message = ttk.Label(self.root, wraplength=520, foreground="#9b1c1c")
+        self.message.pack(anchor="w", padx=12, pady=(4, 0))
+
+        shell = ttk.Frame(self.root)
+        shell.pack(fill="both", expand=True, padx=8, pady=8)
+        canvas = Canvas(shell, highlightthickness=0)
+        scroll = ttk.Scrollbar(shell, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        self.form = ttk.Frame(canvas)
+        window_id = canvas.create_window((0, 0), window=self.form, anchor="nw")
+        self.form.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window_id, width=e.width))
+        canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", lambda event: canvas.yview_scroll(int(-event.delta / 120), "units")))
+        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+        self.canvas = canvas
+
+        self.source = self._combo("WAN")
+        self._hint("The connection this computer already has. Devices on the LAN reach the internet through it.")
+        self.target = self._combo("LAN")
+        self.target.bind("<<ComboboxSelected>>", lambda _e: self._sync())
+        self._hint("The network Connectite creates. Other devices use this Ethernet adapter, or join the Wi-Fi broadcast.")
+
+        self.wifi = ttk.LabelFrame(self.form, text="Broadcast network")
+        self.wifi.pack(fill="x", padx=8, pady=6)
+        self.ssid = self._entry(self.wifi, "Network name")
+        self.security = self._combo_in(self.wifi, "Encryption", [label for _key, label in SECURITY_OPTIONS])
+        self.security.bind("<<ComboboxSelected>>", lambda _e: self._sync())
+        self.band = self._combo_in(self.wifi, "Frequency", [label for _key, label in BAND_OPTIONS])
+        self.band.bind("<<ComboboxSelected>>", lambda _e: self._refill_channels())
+        self.channel = self._combo_in(self.wifi, "Channel", ["Automatic"])
+        self.password = self._entry(self.wifi, "Hotspot password")
+        ttk.Label(self.wifi, text="Windows chooses the channel.").pack(anchor="w", padx=8, pady=(0, 6))
+
+        self.ipv4 = ttk.Checkbutton(self.form, text="IPv4 and DHCP")
+        self.ipv4.pack(anchor="w", padx=8)
+        self.ipv6 = ttk.Checkbutton(self.form, text="IPv6 and DHCP")
+        self.ipv6.pack(anchor="w", padx=8, pady=(0, 6))
+
+        ranges = ttk.LabelFrame(self.form, text="IP range and DNS")
+        ranges.pack(fill="x", padx=8, pady=6)
+        self.address = self._combo_in(ranges, "IPv4 address", [label for _key, label in ADDRESS_PRESETS])
+        self.address.bind("<<ComboboxSelected>>", lambda _e: self._sync())
+        self.address_custom = self._entry(ranges, "Custom IPv4 address")
+        self.pool = self._combo_in(ranges, "IPv4 DHCP pool", [label for _key, label in POOL_OPTIONS])
+        self.pool.bind("<<ComboboxSelected>>", lambda _e: self._sync())
+        self.dhcp_start = self._entry(ranges, "First IPv4 address")
+        self.dhcp_end = self._entry(ranges, "Last IPv4 address")
+        self.dns = self._combo_in(ranges, "DNS", [label for _key, label in DNS_OPTIONS])
+        self.dns.bind("<<ComboboxSelected>>", lambda _e: self._sync())
+        self.dns_custom = self._entry(ranges, "Custom DNS")
+        self.ipv6_choice = self._combo_in(ranges, "IPv6 address", [label for _key, label in IPV6_PRESETS])
+        self.ipv6_choice.bind("<<ComboboxSelected>>", lambda _e: self._sync())
+        self.ipv6_custom = self._entry(ranges, "Custom IPv6 prefix")
+        self.ipv6_pool = self._combo_in(ranges, "IPv6 DHCP pool", [label for _key, label in POOL_OPTIONS])
+        self.ipv6_pool.bind("<<ComboboxSelected>>", lambda _e: self._sync())
+        self.ipv6_start = self._entry(ranges, "First IPv6 host")
+        self.ipv6_end = self._entry(ranges, "Last IPv6 host")
+        self.preview = ttk.Label(ranges, wraplength=480, justify="left")
+        self.preview.pack(anchor="w", padx=8, pady=6)
+
+        pins = ttk.LabelFrame(self.form, text="Pinned addresses")
+        pins.pack(fill="x", padx=8, pady=6)
+        self.pin_mac = self._entry(pins, "MAC address")
+        self.pin_ip = self._entry(pins, "IPv4 address")
+        self.pin_name = self._entry(pins, "Name")
+        row = ttk.Frame(pins)
+        row.pack(fill="x", padx=8, pady=4)
+        ttk.Button(row, text="Pin", command=self._pin).pack(side="left")
+        ttk.Button(row, text="Remove", command=self._unpin).pack(side="left", padx=6)
+        self.pin_list = ttk.Label(pins, wraplength=480, justify="left")
+        self.pin_list.pack(anchor="w", padx=8, pady=(0, 6))
+
+        self.stay = ttk.Checkbutton(self.form, text="Stay awake while routing", command=self._stay)
+        self.stay.pack(anchor="w", padx=8)
+        self.autostart = ttk.Checkbutton(
+            self.form, text="Start sharing when I log in", command=self._autostart
+        )
+        self.autostart.pack(anchor="w", padx=8, pady=(0, 8))
+
+        self.button = ttk.Button(self.form, text="Start sharing", command=self._on_button)
+        self.button.pack(anchor="w", padx=8, pady=4)
+        self.status = ttk.Label(self.form, wraplength=500, justify="left")
+        self.status.pack(anchor="w", padx=8, pady=6)
+        self.tree = ttk.Treeview(self.form, columns=("device", "address", "mac"), show="headings", height=6)
+        self.tree.heading("device", text="Device")
+        self.tree.heading("address", text="Address")
+        self.tree.heading("mac", text="MAC")
+        self.tree.column("device", width=140)
+        self.tree.column("address", width=180)
+        self.tree.column("mac", width=140)
+        self.tree.pack(fill="x", padx=8, pady=(0, 12))
+        self.tree.bind("<<TreeviewSelect>>", self._use_client)
+        self._show_idle()
+
+    def _combo(self, title):
+        frame = ttk.Frame(self.form)
+        frame.pack(fill="x", padx=8, pady=(8, 0))
+        ttk.Label(frame, text=title, width=18).pack(side="left")
+        box = ttk.Combobox(frame, state="readonly")
+        box.pack(side="left", fill="x", expand=True)
+        return box
+
+    def _combo_in(self, parent, title, values):
+        frame = ttk.Frame(parent)
+        frame.pack(fill="x", padx=8, pady=2)
+        ttk.Label(frame, text=title, width=20).pack(side="left")
+        box = ttk.Combobox(frame, state="readonly", values=values)
+        box.pack(side="left", fill="x", expand=True)
+        return box
+
+    def _entry(self, parent, title):
+        frame = ttk.Frame(parent)
+        frame.pack(fill="x", padx=8, pady=2)
+        ttk.Label(frame, text=title, width=20).pack(side="left")
+        entry = ttk.Entry(frame)
+        entry.pack(side="left", fill="x", expand=True)
+        entry.bind("<KeyRelease>", lambda _e: self._preview())
+        return entry
+
+    def _hint(self, text):
+        ttk.Label(self.form, text=text, wraplength=500).pack(anchor="w", padx=8)
+
+    def _load_form(self):
+        settings = self.settings
+        self.ssid.insert(0, settings.get("ssid") or "Connectite")
+        self.password.insert(0, settings.get("password") or "")
+        self._select_pair(self.security, SECURITY_OPTIONS, settings.get("security") or "wpa2")
+        band = settings.get("band") or "auto"
+        channel = str(settings.get("channel") or "0")
+        if band == "auto" and channel not in {"0", ""}:
+            try:
+                band = "bg" if int(channel) <= 14 else "a"
+            except ValueError:
+                band = "auto"
+        self._select_pair(self.band, BAND_OPTIONS, band)
+        self._refill_channels(channel)
+        address = settings.get("address") or "10.42.0.1/24"
+        self._select_preset(self.address, self.address_custom, ADDRESS_PRESETS, address)
+        self._select_pair(self.pool, POOL_OPTIONS, settings.get("dhcp_pool") or "standard")
+        self.dhcp_start.insert(0, settings.get("dhcp_start") or "")
+        self.dhcp_end.insert(0, settings.get("dhcp_end") or "")
+        self._select_pair(self.dns, DNS_OPTIONS, settings.get("dns") or "auto")
+        self.dns_custom.insert(0, settings.get("dns_custom") or "")
+        prefix = settings.get("ipv6_prefix") or "auto"
+        self._select_preset(self.ipv6_choice, self.ipv6_custom, IPV6_PRESETS, prefix, settings.get("ipv6_address") or "")
+        self._select_pair(self.ipv6_pool, POOL_OPTIONS, settings.get("ipv6_pool") or "standard")
+        self.ipv6_start.insert(0, settings.get("ipv6_start") or "")
+        self.ipv6_end.insert(0, settings.get("ipv6_end") or "")
+        if settings.get("ipv4", True):
+            self.ipv4.state(["selected"])
+        if settings.get("ipv6", True):
+            self.ipv6.state(["selected"])
+        if settings.get("stay_awake", True):
+            self.stay.state(["selected"])
+        if settings.get("autostart"):
+            self.autostart.state(["selected"])
+        self._show_pins()
+        self._sync()
+
+    def _select_pair(self, box, options, selected):
+        labels = [label for _key, label in options]
+        keys = [key for key, _label in options]
+        box["values"] = labels
+        if selected not in keys:
+            selected = keys[0]
+        box.current(keys.index(selected))
+
+    def _select_preset(self, box, entry, options, selected, custom_text=""):
+        keys = [key for key, _label in options]
+        self._select_pair(box, options, selected if selected in keys else "custom")
+        if selected not in keys or selected == "custom":
+            entry.insert(0, custom_text or ("" if selected == "custom" else selected))
+            if selected not in keys:
+                box.current(keys.index("custom"))
+                entry.delete(0, "end")
+                entry.insert(0, selected)
+
+    def _pair_id(self, box, options):
+        labels = [label for _key, label in options]
+        keys = [key for key, _label in options]
+        try:
+            return keys[labels.index(box.get())]
+        except ValueError:
+            return keys[0]
+
+    def _chosen(self, box, entry, options):
+        selected = self._pair_id(box, options)
+        if selected == "custom":
+            return entry.get().strip()
+        return selected
+
+    def _address_text(self):
+        return self._chosen(self.address, self.address_custom, ADDRESS_PRESETS)
+
+    def _source_id(self):
+        index = self.source.current()
+        if index < 0 or index >= len(self.source_ids):
+            return self.settings.get("source") or "none"
+        return self.source_ids[index]
+
+    def _target_id(self):
+        index = self.target.current()
+        if index < 0 or index >= len(self.target_ids):
+            return self.settings.get("target") or ""
+
+    def _refill_channels(self, preferred=None):
+        band = self._pair_id(self.band, BAND_OPTIONS)
+        numbers = BAND_24 if band == "bg" else BAND_5 if band == "a" else ()
+        self.channel_ids = ["0", *[str(number) for number in numbers]]
+        self.channel["values"] = ["Automatic", *[str(number) for number in numbers]]
+        want = preferred if preferred is not None else (self.channel_ids[self.channel.current()] if self.channel.current() >= 0 else "0")
+        if want not in self.channel_ids:
+            want = "0"
+        self.channel.current(self.channel_ids.index(want))
+        self._preview()
+
+    def _sync(self):
+        wifi = self._target_id().startswith("wifi:")
+        if wifi:
+            self.wifi.pack(fill="x", padx=8, pady=6, before=self.ipv4)
+        else:
+            self.wifi.pack_forget()
+        security = self._pair_id(self.security, SECURITY_OPTIONS)
+        if security in {"wpa2", "wpa3"}:
+            self.password.master.pack(fill="x", padx=8, pady=2)
+        else:
+            self.password.master.pack_forget()
+        self._show_row(self.address_custom, self._pair_id(self.address, ADDRESS_PRESETS) == "custom")
+        self._show_row(self.dhcp_start, self._pair_id(self.pool, POOL_OPTIONS) == "custom")
+        self._show_row(self.dhcp_end, self._pair_id(self.pool, POOL_OPTIONS) == "custom")
+        self._show_row(self.dns_custom, self._pair_id(self.dns, DNS_OPTIONS) == "custom")
+        self._show_row(self.ipv6_custom, self._pair_id(self.ipv6_choice, IPV6_PRESETS) == "custom")
+        custom_v6 = self._pair_id(self.ipv6_pool, POOL_OPTIONS) == "custom"
+        self._show_row(self.ipv6_start, custom_v6)
+        self._show_row(self.ipv6_end, custom_v6)
+        self._preview()
+
+    def _show_row(self, entry, visible):
+        if visible:
+            entry.master.pack(fill="x", padx=8, pady=2)
+        else:
+            entry.master.pack_forget()
+
+    def _preview(self):
+        text = network_preview(
+            self._address_text(),
+            self._pair_id(self.pool, POOL_OPTIONS),
+            self.dhcp_start.get().strip(),
+            self.dhcp_end.get().strip(),
+            self._pair_id(self.dns, DNS_OPTIONS),
+            self.dns_custom.get().strip(),
+            self._pair_id(self.ipv6_choice, IPV6_PRESETS),
+            self.ipv6_custom.get().strip(),
+            self._pair_id(self.ipv6_pool, POOL_OPTIONS),
+            self.ipv6_start.get().strip(),
+            self.ipv6_end.get().strip(),
+        )
+        self.preview.configure(text=text)
+
+    def _remember(self):
+        channel = "0"
+        if self.channel.current() >= 0:
+            channel = self.channel_ids[self.channel.current()]
+        settings = {
+            "source": self._source_id() or "none",
+            "target": self._target_id(),
+            "ipv4": "selected" in self.ipv4.state(),
+            "ipv6": "selected" in self.ipv6.state(),
+            "address": self._address_text(),
+            "dhcp_pool": self._pair_id(self.pool, POOL_OPTIONS),
+            "dhcp_start": self.dhcp_start.get().strip(),
+            "dhcp_end": self.dhcp_end.get().strip(),
+            "dns": self._pair_id(self.dns, DNS_OPTIONS),
+            "dns_custom": self.dns_custom.get().strip(),
+            "ipv6_prefix": self._pair_id(self.ipv6_choice, IPV6_PRESETS),
+            "ipv6_address": self.ipv6_custom.get().strip(),
+            "ipv6_pool": self._pair_id(self.ipv6_pool, POOL_OPTIONS),
+            "ipv6_start": self.ipv6_start.get().strip(),
+            "ipv6_end": self.ipv6_end.get().strip(),
+            "ssid": self.ssid.get().strip() or "Connectite",
+            "password": self.password.get(),
+            "security": self._pair_id(self.security, SECURITY_OPTIONS),
+            "band": self._pair_id(self.band, BAND_OPTIONS),
+            "channel": channel,
+            "autostart": "selected" in self.autostart.state(),
+            "stay_awake": "selected" in self.stay.state(),
+            "reservations": list(self.settings.get("reservations") or []),
+        }
+        save_settings(settings)
+        self.settings = settings
+        return settings
+
+    def _show_pins(self):
+        rows = self.settings.get("reservations") or []
+        if not rows:
+            self.pin_list.configure(text="No pinned addresses yet.")
+            return
+        lines = []
+        for row in rows:
+            name = f"{row.get('name')}.lan" if row.get("name") else "no name"
+            lines.append(f"{name}   {row.get('ip', '')}   {row.get('mac', '')}")
+        self.pin_list.configure(text="\n".join(lines))
+
+    def _pin(self):
+        row = {
+            "mac": self.pin_mac.get().strip(),
+            "ip": self.pin_ip.get().strip(),
+            "name": self.pin_name.get().strip(),
+        }
+        try:
+            cleaned = normalize_reservations([*(self.settings.get("reservations") or []), row], self._address_text())
+        except ShareError as exc:
+            self._show_error(str(exc))
+            return
+        self.settings["reservations"] = cleaned
+        save_settings(self.settings)
+        self._show_pins()
+        self._show_note("Pinned. The router uses it the next time sharing starts.")
+
+    def _unpin(self):
+        mac = self.pin_mac.get().strip().lower().replace("-", ":")
+        self.settings["reservations"] = [
+            row for row in self.settings.get("reservations") or [] if str(row.get("mac", "")).lower() != mac
+        ]
+        save_settings(self.settings)
+        self._show_pins()
+
+    def _use_client(self, _event):
+        selected = self.tree.selection()
+        if not selected:
+            return
+        device, address, mac = self.tree.item(selected[0], "values")
+        if device and device != "Device":
+            self.pin_name.delete(0, "end")
+            self.pin_name.insert(0, "".join(ch for ch in device.lower() if ch.isalnum())[:12])
+        for part in str(address).split():
+            if "." in part:
+                self.pin_ip.delete(0, "end")
+                self.pin_ip.insert(0, part)
+                break
+        if mac:
+            self.pin_mac.delete(0, "end")
+            self.pin_mac.insert(0, mac)
+
+    def _stay(self):
+        try:
+            self._remember()
+        except (OSError, ShareError) as exc:
+            self._show_error(str(exc))
+            return
+        if not self.sharing:
+            return
+        enabled = "selected" in self.stay.state()
+
+        def work():
+            try:
+                service.send_command("stay", enabled=enabled)
+            except Exception as exc:
+                self.root.after(0, lambda: self._show_error(str(exc)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _autostart(self):
+        try:
+            self._remember()
+            set_autostart("selected" in self.autostart.state())
+        except (OSError, ShareError) as exc:
+            self._show_error(str(exc))
+
+    def _on_button(self):
+        if self._busy:
+            return
+        if self.sharing:
+            self._busy = True
+            self.button.configure(state="disabled")
+            self.subtitle.set("Stopping…")
+            threading.Thread(target=self._stop_worker, daemon=True).start()
+            return
+        if not self._confirm():
+            return
+        try:
+            self._remember()
+        except ShareError as exc:
+            self._show_error(str(exc))
+            return
+        self._busy = True
+        self.button.configure(state="disabled")
+        self.subtitle.set("Starting…")
+        threading.Thread(target=self._start_worker, daemon=True).start()
+
+    def _confirm(self):
+        target = self._target_id()
+        source = self._source_id()
+        target_index = target.rsplit(":", 1)[-1]
+        source_index = source.rsplit(":", 1)[-1]
+        if target.startswith("wifi:") and source not in {"", "none"} and target_index == source_index:
+            return messagebox.askokcancel(
+                "Start the hotspot?",
+                "This Wi-Fi adapter will disconnect from its current network. "
+                "The hotspot can share internet only when another adapter, such as Ethernet, is online.",
+                parent=self.root,
+            )
+        if target.startswith("ethernet:") and target_index == str(self.default_index):
+            return messagebox.askokcancel(
+                "Use this Ethernet adapter?",
+                "This Ethernet adapter is the one this computer uses for the internet. "
+                "Sharing over it disconnects that connection unless another adapter is online.",
+                parent=self.root,
+            )
+        return True
+
+    def _start_worker(self):
+        try:
+            service.start_sharing(self.settings)
+        except Exception as exc:
+            self.root.after(0, lambda: self._show_error(str(exc)))
+        self.root.after(0, self._finish_busy)
+
+    def _stop_worker(self):
+        try:
+            service.stop_sharing()
+        except Exception as exc:
+            self.root.after(0, lambda: self._show_error(str(exc)))
+        self.root.after(0, self._finish_busy)
+
+    def _finish_busy(self):
+        self._busy = False
+        self.button.configure(state="normal")
+        self._pull_status()
+
+    def _schedule(self):
+        if not self._alive():
+            return
+        self._pull_status()
+        self._pull_adapters()
+        self.root.after(2000, self._tick)
+
+    def _tick(self):
+        if not self._alive():
+            return
+        self._pull_status()
+        self._ticks += 1
+        if self._ticks >= 4:
+            self._ticks = 0
+            self._pull_adapters()
+        self.root.after(2000, self._tick)
+
+    def _pull_status(self):
+        threading.Thread(target=self._status_worker, daemon=True).start()
+
+    def _pull_adapters(self):
+        if self._refreshing:
+            return
+        self._refreshing = True
+        threading.Thread(target=self._adapter_worker, daemon=True).start()
+
+    def _status_worker(self):
+        status = service.read_status()
+        if self._alive():
+            self.root.after(0, lambda: self._apply_status(status))
+
+    def _adapter_worker(self):
+        try:
+            snap = snapshot()
+        except Exception as exc:
+            self._refreshing = False
+            if self._alive():
+                self.root.after(0, lambda: self._show_error(str(exc)))
+            return
+        self._refreshing = False
+        if self._alive():
+            self.root.after(0, lambda: self._apply_adapters(snap))
+
+    def _apply_adapters(self, snap):
+        self.default_index = int(snap.get("default_index") or 0)
+        if self.sharing:
+            return
+        sources = [("none", "No internet, local network only")]
+        targets = []
+        for item in snap.get("adapters") or []:
+            if item["kind"] not in {"ethernet", "wifi"}:
+                continue
+            identity = f"{item['kind']}:{item['index']}"
+            if item["kind"] == "wifi":
+                name = item["ssid"] or item["name"]
+                source = f"Wi-Fi · {name}"
+                target = f"Wi-Fi hotspot ({item['name']})"
+            else:
+                source = f"Ethernet · {item['name']}"
+                target = f"Ethernet ({item['name']})"
+            if item.get("ipv4"):
+                source = f"{source} · {item['ipv4']}"
+            sources.append((identity, source))
+            targets.append((identity, target))
+        self._fill_choice(self.source, sources, self._kept(self.source, self.source_ids, self.settings.get("source") or self._default_source(sources)))
+        self.source_ids = [key for key, _label in sources]
+        kept_target = self._kept(self.target, self.target_ids, self.settings.get("target") or self._default_target(targets))
+        self._fill_choice(self.target, targets, kept_target)
+        self.target_ids = [key for key, _label in targets]
+        self._sync()
+
+    def _kept(self, box, ids, fallback):
+        index = box.current()
+        if ids and 0 <= index < len(ids):
+            return ids[index]
+        return fallback
+
+    def _default_source(self, sources):
+        wanted = f"ethernet:{self.default_index}" if self.default_index else ""
+        keys = [key for key, _label in sources]
+        if wanted in keys:
+            return wanted
+        return "none"
+
+    def _default_target(self, targets):
+        source = self.settings.get("source") or ""
+        for key, _label in targets:
+            if key.startswith("ethernet:") and key != source:
+                return key
+        return targets[0][0] if targets else ""
+
+    def _fill_choice(self, box, pairs, selected):
+        if not pairs:
+            box["values"] = ()
+            return
+        keys = [key for key, _label in pairs]
+        box["values"] = [label for _key, label in pairs]
+        if selected not in keys:
+            selected = keys[0]
+        box.current(keys.index(selected))
+
+    def _apply_status(self, status):
+        self.sharing = bool(status and status.get("sharing"))
+        self._lock(self.sharing)
+        if not self.sharing:
+            self._show_idle()
+            if status and status.get("error"):
+                self._show_error(status["error"])
+            if not self._busy:
+                self.button.configure(text="Start sharing")
+            return
+        if status.get("kind") == "wifi":
+            where = status.get("ssid") or "Wi-Fi"
+            self.subtitle.set(f"Hotspot {where}")
+            title = f"Sharing over {where}"
+        else:
+            self.subtitle.set("Sharing over Ethernet")
+            title = "Sharing over Ethernet"
+        lines = status.get("lines") or []
+        self.status.configure(text=title + ("\n" + "\n".join(lines) if lines else ""))
+        self.tree.delete(*self.tree.get_children())
+        for client in status.get("clients") or []:
+            self.tree.insert("", "end", values=(client.get("device") or "Device", client.get("address") or "", client.get("mac") or ""))
+        self.button.configure(text="Stop sharing")
+        if status.get("error"):
+            self._show_error(status["error"])
+
+    def _show_idle(self):
+        if self._busy:
+            return
+        self.subtitle.set("Not sharing")
+        self.status.configure(
+            text=(
+                "Choose the WAN first: the connection this computer already has, or no internet. "
+                "Then choose the LAN: the Ethernet adapter or Wi-Fi adapter your devices will use."
+            )
+        )
+        self.tree.delete(*self.tree.get_children())
+
+    def _lock(self, locked):
+        combo_state = "disabled" if locked else "readonly"
+        entry_state = "disabled" if locked else "normal"
+        for box in (self.source, self.target, self.security, self.band, self.channel, self.address, self.pool, self.dns, self.ipv6_choice, self.ipv6_pool):
+            box.configure(state=combo_state)
+        for entry in (
+            self.ssid,
+            self.password,
+            self.address_custom,
+            self.dhcp_start,
+            self.dhcp_end,
+            self.dns_custom,
+            self.ipv6_custom,
+            self.ipv6_start,
+            self.ipv6_end,
+        ):
+            entry.configure(state=entry_state)
+        check = "disabled" if locked else "normal"
+        self.ipv4.configure(state=check)
+        self.ipv6.configure(state=check)
+        if not self._busy:
+            self.button.configure(state="normal")
+
+    def _show_error(self, message):
+        self.message.configure(text=message or "", foreground="#9b1c1c")
+
+    def _show_note(self, message):
+        self.message.configure(text=message, foreground="#1a1a1a")
+
+    def _help(self):
+        path = Path(__file__).resolve().parent / "help.txt"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            self._show_error(str(exc))
+            return
+        window = Toplevel(self.root)
+        window.title("Connectite Help")
+        window.geometry("640x520")
+        widget = Text(window, wrap="word")
+        widget.insert("1.0", text)
+        widget.configure(state="disabled")
+        widget.pack(fill="both", expand=True)
+
+    def _about(self):
+        messagebox.showinfo(
+            "About Connectite",
+            f"{APP_NAME}\nVersion {APP_VERSION}\nBy {APP_AUTHOR}\n\n"
+            "Same sharing behavior as Connectite for Linux 1.3.",
+            parent=self.root,
+        )
+
+    def _alive(self):
+        try:
+            return bool(self.root.winfo_exists())
+        except Exception:
+            return False
+
+
+def main():
+    root = Tk()
+    ShareWindow(root)
+    root.mainloop()
