@@ -135,26 +135,30 @@ def uninstall_script(folder: Path) -> str:
         for name in FILES
     )
     text = f"""Option Explicit
-Dim fso, shell, installDir, tempScript, quiet, answer, extra, quote
+Dim fso, shell, installDir, tempScript, quiet, go, answer, quote
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("Wscript.Shell")
 quote = Chr(34)
 installDir = "{location}"
 tempScript = shell.ExpandEnvironmentStrings("%TEMP%\\Connectite-uninstall.vbs")
 quiet = False
+go = False
 If WScript.Arguments.Count > 0 Then
   If LCase(WScript.Arguments(0)) = "/quiet" Then quiet = True
+  If LCase(WScript.Arguments(0)) = "/go" Then go = True
+End If
+If Not quiet And Not go Then
+  answer = MsgBox("Remove Connectite?" & vbCrLf & vbCrLf & "A share that is already running keeps running. Press Stop sharing in Connectite first if you want it to stop." & vbCrLf & vbCrLf & "Settings stay on this computer.", vbYesNo + vbQuestion, "Connectite")
+  If answer <> vbYes Then WScript.Quit 0
 End If
 If StrComp(fso.GetAbsolutePathName(WScript.ScriptFullName), fso.GetAbsolutePathName(tempScript), 1) <> 0 Then
   fso.CopyFile WScript.ScriptFullName, tempScript, True
-  extra = ""
-  If quiet Then extra = " /quiet"
-  shell.Run "wscript.exe //B " & quote & tempScript & quote & extra, 0, False
+  If quiet Then
+    shell.Run "wscript.exe //B " & quote & tempScript & quote & " /quiet", 0, True
+  Else
+    shell.Run "wscript.exe " & quote & tempScript & quote & " /go", 1, True
+  End If
   WScript.Quit 0
-End If
-If Not quiet Then
-  answer = MsgBox("Remove Connectite?" & vbCrLf & vbCrLf & "A share that is already running keeps running. Press Stop sharing in Connectite first if you want it to stop." & vbCrLf & vbCrLf & "Settings stay on this computer.", vbYesNo + vbQuestion, "Connectite")
-  If answer <> vbYes Then WScript.Quit 0
 End If
 On Error Resume Next
 fso.DeleteFile shell.SpecialFolders("Desktop") & "\\Connectite.lnk", True
@@ -204,7 +208,7 @@ def write_uninstall_key(folder):
             "Publisher": "Owen Brady",
             "InstallLocation": str(folder),
             "DisplayIcon": str(folder / "connectite.ico"),
-            "UninstallString": f'wscript.exe //B "{vbs}"',
+            "UninstallString": f'wscript.exe "{vbs}"',
             "QuietUninstallString": f'wscript.exe //B "{vbs}" /quiet',
         }
         for name, value in values.items():
