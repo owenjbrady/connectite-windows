@@ -499,7 +499,7 @@ $rules = @(
   @('Connectite DHCP','UDP',67),
   @('Connectite DNS','UDP',53),
   @('Connectite DNS TCP','TCP',53),
-  @('Connectite clock','UDP',123),
+  @('Connectite UDP 123','UDP',123),
   @('Connectite status','TCP',80),
   @('Connectite DHCPv6','UDP',547)
 )
