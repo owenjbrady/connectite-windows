@@ -1,4 +1,4 @@
-# Builds dist\Connectite-Setup.exe. The exe carries the app and installs Python when needed.
+# Builds Connectite-Setup.exe.
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $here
