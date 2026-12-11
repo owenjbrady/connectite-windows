@@ -592,6 +592,18 @@ class Share:
 
     def _forward_and_nat(self, plan):
         if self.state.get("hotspot") == "ics":
+            # The access point is up, but Windows did not enable Internet
+            # Connection Sharing, so client addresses never reach the WAN.
+            if plan.get("ipv4") and self.wan_index and self.lan_index:
+                for index in (self.lan_index, self.wan_index):
+                    previous = _forwarding_value(enable_forwarding(index, 4))
+                    self.state["forwarding"].append(
+                        {"index": index, "family": 4, "previous": previous}
+                    )
+                    self._commit()
+                start_nat(plan["address"])
+                self.state["nat"] = True
+                self._commit()
             return
         families = []
         if plan.get("ipv4") and self.wan_index:
@@ -660,8 +672,6 @@ class Share:
         return str(ipaddress.ip_interface(self.prefix_text).ip)
 
     def _open_dns(self, plan):
-        if self.dhcp_owner == "windows":
-            return
         if self.gateway:
             sock = self._optional_udp(self.gateway, 53)
             if sock is None:
