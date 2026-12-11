@@ -1,4 +1,4 @@
-"""DHCPv4 replies for the Connectite LAN.
+"""Hands out IPv4 addresses on the LAN.
 
 The server object does not bind a socket. The share process asks it what to
 send, and drops a packet that arrived on another adapter.
