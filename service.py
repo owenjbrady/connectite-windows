@@ -861,15 +861,20 @@ class Share:
         self._commit()
 
     def _open_sockets(self, plan):
-        self._open_http()
         try:
-            allow_lan(self.lan_name, http_port=self.http_port)
+            allow_lan(self.lan_name, http_port=STATUS_HTTP_PORTS[:3])
         except ShareError as exc:
             raise ShareError(f"Windows could not open the firewall for the LAN. {exc}") from exc
         if plan.get("ipv4") and self.dhcp_owner != "windows":
             self._open_dhcp(plan)
         self._open_dns(plan)
         self._open_ntp()
+        self._open_http()
+        if self.http_sockets and self.http_port not in STATUS_HTTP_PORTS[:3]:
+            try:
+                allow_lan(self.lan_name, http_port=(*STATUS_HTTP_PORTS[:3], self.http_port))
+            except ShareError as exc:
+                log(f"Could not update status firewall port {self.http_port}. {exc}")
         if plan.get("ipv6"):
             self._open_ipv6(plan)
 
@@ -948,29 +953,41 @@ class Share:
         if not self.gateway:
             self.page_error = "The status page has no LAN address yet."
             return
+        if self.lan_index:
+            address_ready(self.lan_index, self.gateway, attempts=6)
         last_exc = None
-        for port in STATUS_HTTP_PORTS:
-            sock = None
-            try:
-                sock = socket.socket()
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                sock.bind((self.gateway, port))
-                self.http_port = sock.getsockname()[1]
-                sock.listen(32)
-                sock.setblocking(False)
-                if self.http_pool is None:
-                    self.http_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="connectite-http")
-                self.http_sockets.append(sock)
-                self.sockets.append(sock)
-                self.page_error = ""
-                return
-            except OSError as exc:
-                last_exc = exc
-                if sock is not None:
-                    try:
-                        sock.close()
-                    except OSError:
-                        pass
+        hosts = [self.gateway]
+        if self.lan_index:
+            hosts.append("0.0.0.0")
+        for host in hosts:
+            saw_10049 = False
+            for port in STATUS_HTTP_PORTS:
+                sock = None
+                try:
+                    sock = socket.socket()
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    sock.bind((host, port))
+                    self.http_port = sock.getsockname()[1]
+                    sock.listen(32)
+                    sock.setblocking(False)
+                    if self.http_pool is None:
+                        self.http_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="connectite-http")
+                    self.http_sockets.append(sock)
+                    self.sockets.append(sock)
+                    self.page_error = ""
+                    return
+                except OSError as exc:
+                    last_exc = exc
+                    if sock is not None:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+                    if getattr(exc, "winerror", 0) == 10049:
+                        saw_10049 = True
+                        break
+            if not saw_10049:
+                break
         self.page_error = f"The status page could not open a listening port. {last_exc}"
 
     def _optional_udp(self, host, port):

@@ -2012,19 +2012,24 @@ try {
 
 def allow_lan(name, http_port=53902):
     alias = _alias(name)
-    port = int(http_port or 53902)
-    if port < 1 or port > 65535:
-        port = 53902
+    if isinstance(http_port, (tuple, list, set)):
+        ports = [int(p) for p in http_port if 1 <= int(p) <= 65535]
+    else:
+        single = int(http_port or 53902)
+        ports = [single] if 1 <= single <= 65535 else [53902]
+    if not ports:
+        ports = [53902]
+    port_expr = "@(" + ",".join(f"'{p}'" for p in ports) + ")"
     run_ps(
         f"""
 Get-NetFirewallRule -Group Connectite -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
 $rules = @(
-  @('Connectite DHCP','UDP',67),
-  @('Connectite DNS','UDP',53),
-  @('Connectite DNS TCP','TCP',53),
-  @('Connectite UDP 123','UDP',123),
-  @('Connectite status','TCP',{port}),
-  @('Connectite DHCPv6','UDP',547)
+  @('Connectite DHCP','UDP','67'),
+  @('Connectite DNS','UDP','53'),
+  @('Connectite DNS TCP','TCP','53'),
+  @('Connectite UDP 123','UDP','123'),
+  @('Connectite status','TCP',{port_expr}),
+  @('Connectite DHCPv6','UDP','547')
 )
 foreach ($rule in $rules) {{
   New-NetFirewallRule -DisplayName $rule[0] -Group Connectite -Direction Inbound -Action Allow `

@@ -1361,6 +1361,21 @@ def test_security_and_protocol_hardening():
     snap_live = winnet._win32_snapshot()
     assert snap_live is None or isinstance(snap_live.get("adapters"), list)
 
+    # 12. _open_http recovers cleanly from WinError 10049 on tentative LAN IPs.
+    tentative = service.Share()
+    tentative.gateway = "10.99.99.1"
+    tentative.lan_index = 42
+    real_addr_ready = service.address_ready
+    try:
+        service.address_ready = lambda *_args, **_kw: True
+        tentative._open_http()
+        assert tentative.http_sockets
+        assert tentative.page_error == ""
+        assert tentative.http_port in set(service.STATUS_HTTP_PORTS) or tentative.http_port > 0
+    finally:
+        service.address_ready = real_addr_ready
+        tentative._close_sockets()
+
 
 def main():
     test_addresses()
