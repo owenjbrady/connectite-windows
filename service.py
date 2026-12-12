@@ -1,8 +1,9 @@
 """Runs the share, DHCP, the status page, and stay-awake.
 
-The window starts this process with administrator rights and can close
-without stopping it. Stop sharing, or Connectite --restore, returns the
-LAN adapter to a normal DHCP client.
+The window starts this process with administrator rights. Closing the
+window leaves it running. Quit stops it, and if it does not answer, an
+elevated halt ends the process. Stop sharing, Quit, or Connectite
+--restore returns the LAN adapter to a normal DHCP client.
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ from winnet import (
     other_networks,
     remove_prefix_route,
     restore_saved,
+    run_ps,
     save_saved_state,
     set_scope_address,
     snapshot,
@@ -244,6 +246,108 @@ def stop_sharing():
             return read_status() or {"sharing": False, "ready": True, "phase": "Stopped"}
         time.sleep(0.4)
     raise ShareError("Approve the administrator prompt, then press Stop sharing again.")
+
+
+def _share_marked_active():
+    state = load_saved_state()
+    return bool(state and state.get("active"))
+
+
+def force_stop():
+    """Stop the share and the engine. Quit closes afterwards either way."""
+    if not engine_listening() and not _share_marked_active():
+        return ""
+    error = ""
+    if engine_listening():
+        try:
+            send_command("stop")
+        except Exception as exc:
+            error = str(exc)
+            log(error)
+    if not error:
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if not engine_listening() and not _share_marked_active():
+                return ""
+            time.sleep(0.3)
+    if engine_listening() or _share_marked_active():
+        try:
+            _finish_halt()
+        except Exception as exc:
+            error = error or str(exc)
+            log(str(exc))
+    return error
+
+
+def _finish_halt():
+    if is_admin():
+        halt_engine()
+        return
+    launch_detached(["--halt"])
+    deadline = time.time() + 45
+    while time.time() < deadline:
+        if not engine_listening() and not _share_marked_active():
+            return
+        time.sleep(0.4)
+    raise ShareError("Connectite could not stop the share.")
+
+
+def _engine_command_line(pid):
+    pid = int(pid)
+    if pid <= 0:
+        return ""
+    try:
+        line = run_ps(f"(Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').CommandLine")
+    except ShareError:
+        return ""
+    if not isinstance(line, str):
+        return ""
+    return line
+
+
+def _terminate_pid(pid):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.windll.kernel32
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel.TerminateProcess.restype = wintypes.BOOL
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x0001 | 0x00100000, False, int(pid))
+    if not handle:
+        return
+    try:
+        kernel.TerminateProcess(handle, 1)
+        kernel.WaitForSingleObject(handle, 5000)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def halt_engine():
+    """End a stuck share engine, then undo the adapter, NAT, and hotspot changes."""
+    status = read_status() or {}
+    try:
+        pid = int(status.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    if pid and pid != os.getpid():
+        command = _engine_command_line(pid).lower()
+        if "connectite.py" in command and "--engine" in command:
+            _terminate_pid(pid)
+    restore_saved()
+    publish_status(
+        {
+            "ready": True,
+            "sharing": False,
+            "error": "",
+            "phase": "Stopped",
+            "lines": [],
+            "clients": [],
+        }
+    )
 
 
 def hold_mutex():
