@@ -1,5 +1,5 @@
 Connectite for Windows
-v0.8.10 beta
+v0.8.11 beta
 Easy software router
 By Owen Brady
 
@@ -14,6 +14,8 @@ To use a phone, plug it in and turn on USB tethering. Connectite lists it as And
 Choose No internet, local network only when the LAN should stand on its own. Devices can still reach this computer and each other. With no internet, IPv6 uses a private range unless you chose another one.
 
 The LAN is the network Connectite creates. Choose an Ethernet adapter, or a Wi-Fi adapter that Connectite will broadcast. Connectite is their gateway. It gives them addresses, and it sends their internet traffic out the WAN.
+
+The WAN and LAN lists show the chip, the bus or USB port, and the Windows name. The lines under them show the driver and that adapter's advanced settings, so two adapters of the same kind stay easy to tell apart.
 
 To feed another router, plug the LAN adapter into that router's WAN port. That router takes an address from Connectite and shares it onward.
 
@@ -38,6 +40,8 @@ Leave IPv6 and DHCP on. Turning it off greys the IPv6 address and the IPv6 DHCP 
 Starting and stopping
 
 Press Start sharing. Windows asks for administrator approval the first time, and again after you stop. Approve that prompt. Connectite cannot change adapters, DHCP, or the firewall without it.
+
+Some computers have no Windows NAT. Connectite uses Internet Connection Sharing then. The address has to be a /24, such as 10.42.0.1/24, and Windows hands out the addresses.
 
 Stay awake while routing keeps this computer awake, including with the lid closed, until you press Stop sharing. Closing the window hides Connectite in the notification area and leaves the router running. Left-click the icon to open the window. Right-click it for Start, Stop, Open, Help, About, Update, and Quit. Start is grey while a share is running, and Stop is grey when it is not. Update downloads the latest release from GitHub and opens it again. A share that is already running stays up. Quit stops sharing and closes Connectite. Press Stop sharing when you want the LAN adapter to go back to a normal DHCP client and leave the window open.
 
