@@ -523,6 +523,19 @@ def test_adapter_hardware():
         assert "USB port 5, hub 2" in str(window.target_detail.cget("text"))
         assert "Flow Control: Rx & Tx Enabled" in str(window.source_detail.cget("text"))
         assert "e1d65x64.sys" in str(window.source_detail.cget("text"))
+        assert str(window.source_info.cget("text")) == "Info  ˅"
+        assert str(window.target_info.cget("text")) == "Info  ˅"
+        assert window.source_detail.winfo_manager() == ""
+        assert window.target_detail.winfo_manager() == ""
+        window.source_info.invoke()
+        assert str(window.source_info.cget("text")) == "Info  ˄"
+        assert window.source_detail.winfo_manager() == "pack"
+        assert window.target_detail.winfo_manager() == ""
+        window.source_info.invoke()
+        assert window.source_detail.winfo_manager() == ""
+        window.target_info.invoke()
+        assert window.target_detail.winfo_manager() == "pack"
+        assert "Receive Buffers: 256" in str(window.target_detail.cget("text"))
         window._apply_adapters(
             {
                 "default_index": 1,
@@ -854,6 +867,52 @@ def test_update_release():
     assert "force_stop" in inspect.getsource(ShareWindow._quit_worker)
 
 
+def test_taskbar_icon():
+    import ctypes
+    import sys
+    from ctypes import wintypes
+
+    source = inspect.getsource(window_module.main)
+    assert source.index("use_taskbar_icon") < source.index("Tk()")
+    window_module.use_taskbar_icon()
+    shell32 = ctypes.windll.shell32
+    shell32.GetCurrentProcessExplicitAppUserModelID.argtypes = [ctypes.POINTER(ctypes.c_wchar_p)]
+    shell32.GetCurrentProcessExplicitAppUserModelID.restype = ctypes.HRESULT
+    found = ctypes.c_wchar_p()
+    shell32.GetCurrentProcessExplicitAppUserModelID(ctypes.byref(found))
+    assert found.value == window_module.APP_USER_MODEL_ID
+    if found:
+        ctypes.windll.ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ctypes.windll.ole32.CoTaskMemFree(found)
+    with tempfile.TemporaryDirectory() as folder:
+        link = Path(folder) / "Connectite.lnk"
+        setup._run_powershell(
+            "$shell = New-Object -ComObject WScript.Shell\n"
+            f"$link = $shell.CreateShortcut('{setup._ps_quote(link)}')\n"
+            f"$link.TargetPath = '{setup._ps_quote(sys.executable)}'\n"
+            "$link.Save()\n"
+        )
+        setup.set_shortcut_app_id(link, window_module.APP_USER_MODEL_ID)
+        assert setup.read_shortcut_app_id(link) == window_module.APP_USER_MODEL_ID
+    assert "set_shortcut_app_id" in inspect.getsource(setup.write_shortcuts)
+    from tkinter import Tk
+
+    root = Tk()
+    root.withdraw()
+    try:
+        share = ShareWindow(root)
+        root.update_idletasks()
+        share._use_icon()
+        outer = share._outer_hwnd()
+        assert outer
+        user = ctypes.windll.user32
+        user.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user.SendMessageW.restype = ctypes.c_ssize_t
+        assert user.SendMessageW(outer, 0x007F, 1, 0)
+    finally:
+        root.destroy()
+
+
 def test_installer_contract():
     root = Path(__file__).resolve().parents[1]
     for name in setup.FILES:
@@ -1053,6 +1112,7 @@ def main():
     test_winrt_await()
     test_android_phone()
     test_update_release()
+    test_taskbar_icon()
     test_installer_contract()
     test_wheel_scrolls_the_window()
     test_update_dialog()
