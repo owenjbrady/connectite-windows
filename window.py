@@ -32,12 +32,93 @@ from netlogic import (
     normalize_reservations,
     save_settings,
 )
-from winnet import snapshot
+from winnet import adapter_detail, adapter_menu, snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8.10"
+APP_VERSION = "v0.8.11"
 APP_AUTHOR = "Owen Brady"
 _SHOW_MESSAGE_NAME = "Connectite.Show"
+
+
+class _WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [
+        ("length", wintypes.UINT),
+        ("flags", wintypes.UINT),
+        ("showCmd", wintypes.UINT),
+        ("ptMinPosition", wintypes.POINT),
+        ("ptMaxPosition", wintypes.POINT),
+        ("rcNormalPosition", wintypes.RECT),
+    ]
+
+
+def minimized_state(tk_state, show_cmd):
+    """True when the window is minimized, including when Tk has not noticed yet."""
+    if tk_state == "iconic":
+        return True
+    try:
+        return int(show_cmd) in {2, 6, 7}
+    except (TypeError, ValueError):
+        return False
+
+
+def portrait_span(screen_w, screen_h):
+    """A tall window sized from one monitor's work area.
+
+    The window stays on that screen. It is taller than it is wide, and on a
+    normal monitor it is larger than the old fixed window.
+    """
+    screen_w = int(screen_w or 0)
+    screen_h = int(screen_h or 0)
+    if screen_w < 320 or screen_h < 480:
+        return 560, 760
+    height = min(int(screen_h * 0.92), screen_h - 16)
+    width = min(int(screen_w * 0.48), screen_w - 16)
+    limit = int(height * 0.72)
+    if width > limit:
+        width = limit
+    if width >= height:
+        width = max(1, height - 1)
+    return max(1, width), max(1, height)
+
+
+def _monitor_work(root):
+    """The work area of the monitor under the pointer: left, top, width, height."""
+    user = ctypes.windll.user32
+
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+    class RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", wintypes.LONG),
+            ("top", wintypes.LONG),
+            ("right", wintypes.LONG),
+            ("bottom", wintypes.LONG),
+        ]
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", RECT),
+            ("rcWork", RECT),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    user.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
+    user.GetCursorPos.restype = wintypes.BOOL
+    user.MonitorFromPoint.argtypes = [POINT, wintypes.DWORD]
+    user.MonitorFromPoint.restype = ctypes.c_void_p
+    user.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MONITORINFO)]
+    user.GetMonitorInfoW.restype = wintypes.BOOL
+    point = POINT()
+    if user.GetCursorPos(ctypes.byref(point)):
+        monitor = user.MonitorFromPoint(point, 2)
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if monitor and user.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            area = info.rcWork
+            return area.left, area.top, area.right - area.left, area.bottom - area.top
+    return 0, 0, int(root.winfo_screenwidth()), int(root.winfo_screenheight())
 
 
 class _NOTIFYICONDATAW(ctypes.Structure):
@@ -373,21 +454,25 @@ class ShareWindow:
         self.default_index = 0
         self.source_ids = []
         self.target_ids = []
+        self._adapter_rows = {}
         self.channel_ids = ["0"]
         self.tray = None
         self.update_button = None
         self._quitting = False
         self._hiding = False
         self._updating = False
+        self._iconic_job = None
+        self._tray_job = None
         self.root.title(APP_NAME)
         self._use_icon()
-        self.root.geometry("560x760")
-        self.root.minsize(480, 520)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.bind("<Unmap>", self._on_unmap)
+        self.root.bind("<Configure>", self._on_root_configure)
         self.subtitle = StringVar(value="Not sharing")
+        self._wrapping = []
         self._build()
         self._load_form()
+        self._open_portrait()
         self._ticks = 0
         self.root.after(200, self._schedule)
 
@@ -395,20 +480,64 @@ class ShareWindow:
         self._hide_to_tray()
 
     def _on_unmap(self, event):
-        if getattr(event, "widget", None) is not self.root:
+        widget = getattr(event, "widget", None)
+        if widget is None:
+            return
+        try:
+            top = widget.winfo_toplevel()
+        except Exception:
+            return
+        if top is not self.root:
             return
         if self._quitting or self._hiding or self._updating:
             return
-        self.root.after(50, self._hide_if_iconic)
+        self._arm_iconic_watch()
+
+    def _arm_iconic_watch(self):
+        if self._iconic_job or not self._alive():
+            return
+        self._iconic_job = self.root.after(50, self._hide_if_iconic)
+
+    def _outer_hwnd(self):
+        user = ctypes.windll.user32
+        user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user.GetAncestor.restype = wintypes.HWND
+        try:
+            outer = user.GetAncestor(self.root.winfo_id(), 2)
+        except Exception:
+            return None
+        return outer or None
+
+    def _is_minimized(self):
+        tk_state = ""
+        try:
+            tk_state = str(self.root.state())
+        except Exception:
+            tk_state = ""
+        show_cmd = None
+        iconic = False
+        try:
+            outer = self._outer_hwnd()
+            user = ctypes.windll.user32
+            if outer:
+                user.IsIconic.argtypes = [wintypes.HWND]
+                user.IsIconic.restype = wintypes.BOOL
+                iconic = bool(user.IsIconic(outer))
+                info = _WINDOWPLACEMENT()
+                info.length = ctypes.sizeof(_WINDOWPLACEMENT)
+                user.GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(_WINDOWPLACEMENT)]
+                user.GetWindowPlacement.restype = wintypes.BOOL
+                if user.GetWindowPlacement(outer, ctypes.byref(info)):
+                    show_cmd = int(info.showCmd)
+        except Exception:
+            show_cmd = None
+        return iconic or minimized_state(tk_state, show_cmd)
 
     def _hide_if_iconic(self):
+        self._iconic_job = None
         if self._quitting or self._hiding or self._updating or not self._alive():
             return
-        try:
-            iconic = str(self.root.state()) == "iconic"
-        except Exception:
-            return
-        if iconic:
+        if self._is_minimized():
             self._hide_to_tray()
 
     def _hide_to_tray(self):
@@ -418,11 +547,18 @@ class ShareWindow:
         try:
             try:
                 self._remember()
-            except (OSError, ShareError):
+            except Exception:
                 pass
             if not (self.tray and self.tray.ready):
                 self.attach_tray()
             if self.tray and self.tray.ready:
+                # Withdraw while the frame is minimized leaves the taskbar
+                # button behind. Restore it first, then hide.
+                try:
+                    if self._is_minimized():
+                        self.root.deiconify()
+                except Exception:
+                    pass
                 self.root.withdraw()
         finally:
             self._hiding = False
@@ -448,6 +584,7 @@ class ShareWindow:
         self._poll_tray()
 
     def _poll_tray(self):
+        self._tray_job = None
         if not self._alive() or not self.tray:
             return
         action = self.tray.poll()
@@ -458,7 +595,13 @@ class ShareWindow:
             return
         elif isinstance(action, tuple) and action and action[0] == "menu":
             self._show_tray_menu(action[1], action[2])
-        self.root.after(50, self._poll_tray)
+        else:
+            # The caption minimize button can skip the Unmap handler. The
+            # placement is checked on this timer so the window still leaves
+            # the taskbar.
+            self._hide_if_iconic()
+        if self._alive():
+            self._tray_job = self.root.after(50, self._poll_tray)
 
     def _show_tray_menu(self, x, y):
         menu = self._tray_menu()
@@ -563,6 +706,13 @@ class ShareWindow:
         self.root.destroy()
 
     def _drop_tray(self, _event=None):
+        job = self._tray_job
+        self._tray_job = None
+        if job is not None and self._alive():
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
         tray = self.tray
         self.tray = None
         if tray:
@@ -588,6 +738,22 @@ class ShareWindow:
 
         self.message = ttk.Label(self.root, wraplength=520, foreground="#9b1c1c")
         self.message.pack(anchor="w", padx=12, pady=(4, 0))
+        self._wrapping.append(self.message)
+
+        self.button = ttk.Button(self.root, text="Start sharing", command=self._on_button)
+        self.button.pack(fill="x", padx=12, pady=(8, 0))
+        self.status = ttk.Label(self.root, wraplength=500, justify="left")
+        self.status.pack(anchor="w", fill="x", padx=12, pady=(8, 0))
+        self._wrapping.append(self.status)
+        self.tree = ttk.Treeview(self.root, columns=("device", "address", "mac"), show="headings", height=4)
+        self.tree.heading("device", text="Device")
+        self.tree.heading("address", text="Address")
+        self.tree.heading("mac", text="MAC")
+        self.tree.column("device", width=140)
+        self.tree.column("address", width=180)
+        self.tree.column("mac", width=140)
+        self.tree.pack(fill="x", padx=12, pady=(6, 0))
+        self.tree.bind("<<TreeviewSelect>>", self._use_client)
 
         shell = ttk.Frame(self.root)
         shell.pack(fill="both", expand=True, padx=8, pady=8)
@@ -604,12 +770,15 @@ class ShareWindow:
         self._bind_wheel()
 
         self.source = self._combo("WAN")
+        self.source.bind("<<ComboboxSelected>>", lambda _e: self._sync())
+        self.source_detail = self._detail_label()
         self._hint(
             "The connection this computer already has. Ethernet, Wi-Fi, or an Android phone over USB. "
             "Devices on the LAN reach the internet through it."
         )
         self.target = self._combo("LAN")
         self.target.bind("<<ComboboxSelected>>", lambda _e: self._sync())
+        self.target_detail = self._detail_label()
         self._hint("The network Connectite creates. Other devices use this Ethernet adapter, or join the Wi-Fi broadcast.")
 
         self.wifi = ttk.LabelFrame(self.form, text="Broadcast network")
@@ -649,6 +818,7 @@ class ShareWindow:
         self.ipv6_end = self._entry(ranges, "Last IPv6 host")
         self.preview = ttk.Label(ranges, wraplength=480, justify="left")
         self.preview.pack(anchor="w", padx=8, pady=6)
+        self._wrapping.append(self.preview)
 
         pins = ttk.LabelFrame(self.form, text="Pinned addresses")
         pins.pack(fill="x", padx=8, pady=6)
@@ -663,6 +833,7 @@ class ShareWindow:
         self.unpin_button.pack(side="left", padx=6)
         self.pin_list = ttk.Label(pins, wraplength=480, justify="left")
         self.pin_list.pack(anchor="w", padx=8, pady=(0, 6))
+        self._wrapping.append(self.pin_list)
 
         self.stay, self.stay_on = self._checkbox(self.form, "Stay awake while routing", self._stay)
         self.stay.pack(anchor="w", padx=8)
@@ -670,20 +841,6 @@ class ShareWindow:
             self.form, "Start sharing when I log in", self._autostart
         )
         self.autostart.pack(anchor="w", padx=8, pady=(0, 8))
-
-        self.button = ttk.Button(self.form, text="Start sharing", command=self._on_button)
-        self.button.pack(anchor="w", padx=8, pady=4)
-        self.status = ttk.Label(self.form, wraplength=500, justify="left")
-        self.status.pack(anchor="w", padx=8, pady=6)
-        self.tree = ttk.Treeview(self.form, columns=("device", "address", "mac"), show="headings", height=6)
-        self.tree.heading("device", text="Device")
-        self.tree.heading("address", text="Address")
-        self.tree.heading("mac", text="MAC")
-        self.tree.column("device", width=140)
-        self.tree.column("address", width=180)
-        self.tree.column("mac", width=140)
-        self.tree.pack(fill="x", padx=8, pady=(0, 12))
-        self.tree.bind("<<TreeviewSelect>>", self._use_client)
         self._show_idle()
 
     def _combo(self, title):
@@ -721,7 +878,35 @@ class ShareWindow:
         return entry
 
     def _hint(self, text):
-        ttk.Label(self.form, text=text, wraplength=500).pack(anchor="w", padx=8)
+        label = ttk.Label(self.form, text=text, wraplength=500)
+        label.pack(anchor="w", padx=8)
+        self._wrapping.append(label)
+        return label
+
+    def _detail_label(self):
+        label = ttk.Label(self.form, text="Reading the adapters…", justify="left", wraplength=500)
+        label.pack(anchor="w", fill="x", padx=8, pady=(2, 0))
+        self._wrapping.append(label)
+        return label
+
+    def _open_portrait(self):
+        left, top, screen_w, screen_h = _monitor_work(self.root)
+        width, height = portrait_span(screen_w, screen_h)
+        x = left + max(0, (screen_w - width) // 2)
+        y = top + max(0, (screen_h - height) // 2)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(min(480, width), min(520, height))
+        self._fit_wrap(width)
+
+    def _on_root_configure(self, event):
+        if getattr(event, "widget", None) is not self.root:
+            return
+        self._fit_wrap(event.width)
+
+    def _fit_wrap(self, width):
+        wrap = max(240, int(width) - 48)
+        for label in self._wrapping:
+            label.configure(wraplength=wrap)
 
     def _load_form(self):
         settings = self.settings
@@ -836,6 +1021,7 @@ class ShareWindow:
         self._show_row(self.ipv6_start, custom_v6)
         self._show_row(self.ipv6_end, custom_v6)
         self._apply_protocol_fields()
+        self._show_adapter_details()
         self._preview()
 
     def _apply_protocol_fields(self):
@@ -1004,6 +1190,7 @@ class ShareWindow:
             self.button.configure(state="disabled")
             if self.update_button is not None:
                 self.update_button.configure(state="disabled")
+            self.message.configure(text="")
             self.subtitle.set("Stopping…")
             threading.Thread(target=self._stop_worker, daemon=True).start()
             return
@@ -1018,6 +1205,7 @@ class ShareWindow:
         self.button.configure(state="disabled")
         if self.update_button is not None:
             self.update_button.configure(state="disabled")
+        self.message.configure(text="")
         self.subtitle.set("Starting…")
         threading.Thread(target=self._start_worker, daemon=True).start()
 
@@ -1104,28 +1292,38 @@ class ShareWindow:
         if self._alive():
             self.root.after(0, lambda: self._apply_adapters(snap))
 
+    def _detail_for(self, identity):
+        if identity in {"", "none"}:
+            return "No WAN adapter. The LAN stays on its own."
+        item = self._adapter_rows.get(identity)
+        if not item:
+            return ""
+        return adapter_detail(item)
+
+    def _show_adapter_details(self):
+        if not hasattr(self, "source_detail"):
+            return
+        self.source_detail.configure(text=self._detail_for(self._source_id()))
+        self.target_detail.configure(text=self._detail_for(self._target_id()))
+
     def _apply_adapters(self, snap):
         self.default_index = int(snap.get("default_index") or 0)
-        if self.sharing:
-            return
+        self._adapter_rows = {}
         sources = [("none", "No internet, local network only")]
         targets = []
         for item in snap.get("adapters") or []:
             if item["kind"] not in {"ethernet", "wifi"}:
                 continue
             identity = f"{item['kind']}:{item['index']}"
+            self._adapter_rows[identity] = item
             if item.get("phone"):
                 source = "Android phone"
                 if item.get("phone_name"):
                     source = f"{source} · {item['phone_name']}"
                 target = ""
-            elif item["kind"] == "wifi":
-                name = item["ssid"] or item["name"]
-                source = f"Wi-Fi · {name}"
-                target = f"Wi-Fi hotspot ({item['name']})"
             else:
-                source = f"Ethernet · {item['name']}"
-                target = f"Ethernet ({item['name']})"
+                source = adapter_menu(item, "wan")
+                target = adapter_menu(item, "lan")
             if item.get("ipv4"):
                 source = f"{source} · {item['ipv4']}"
             sources.append((identity, source))
@@ -1174,28 +1372,37 @@ class ShareWindow:
         self._lock(self.sharing)
         if self._updating or self._quitting:
             return
+        error = (status or {}).get("error") or ""
         if not self.sharing:
             self._show_idle()
-            if status and status.get("error"):
-                self._show_error(status["error"])
             if not self._busy:
+                if error:
+                    self._show_error(error)
+                else:
+                    self.message.configure(text="")
                 self.button.configure(text="Start sharing")
             return
         if status.get("kind") == "wifi":
             where = status.get("ssid") or "Wi-Fi"
-            self.subtitle.set(f"Hotspot {where}")
+            self.subtitle.set(f"Sharing · {where}")
             title = f"Sharing over {where}"
         else:
             self.subtitle.set("Sharing over Ethernet")
             title = "Sharing over Ethernet"
-        lines = status.get("lines") or []
+        lines = list(status.get("lines") or [])
+        clients = status.get("clients") or []
+        if not clients:
+            lines.append("No devices yet.")
         self.status.configure(text=title + ("\n" + "\n".join(lines) if lines else ""))
         self.tree.delete(*self.tree.get_children())
-        for client in status.get("clients") or []:
+        for client in clients:
             self.tree.insert("", "end", values=(client.get("device") or "Device", client.get("address") or "", client.get("mac") or ""))
         self.button.configure(text="Stop sharing")
-        if status.get("error"):
-            self._show_error(status["error"])
+        if not self._busy:
+            if error:
+                self._show_error(error)
+            else:
+                self.message.configure(text="")
 
     def _show_idle(self):
         if self._busy:
