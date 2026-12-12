@@ -115,7 +115,7 @@ def _hidden(args, timeout=30):
     )
 
 
-def run_ps(body, timeout=60):
+def run_ps(body, timeout=60, sta=False):
     script_path = _temp(".ps1")
     out_path = _temp(".json")
     script = (
@@ -129,19 +129,22 @@ def run_ps(body, timeout=60):
         f"Set-Content -Encoding utf8 -Path '{out_path}' }}\n"
     )
     script_path.write_text(script, encoding="utf-8")
+    command = [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+    ]
+    if sta:
+        # HNetCfg, the Internet Connection Sharing object, only answers an STA thread.
+        command.append("-STA")
+    command.extend(["-File", str(script_path)])
     try:
         done = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(script_path),
-            ],
+            command,
             capture_output=True,
             timeout=timeout,
             creationflags=subprocess.CREATE_NO_WINDOW,
@@ -297,36 +300,352 @@ def _kind(media, physical, description):
     return ""
 
 
+_CHIP_TAIL = re.compile(
+    r"(?i)(?:\s*[-–]\s*)?(?:wireless\s+network\s+adapter|network\s+adapter|"
+    r"family\s+controller|gigabit\s+ethernet(?:\s+controller)?|"
+    r"ethernet\s+controller|ethernet\s+adapter)\s*$"
+)
+_ETHERNET_CONNECTION = re.compile(r"(?i)\s+ethernet\s+connection(?:\s*\(\d+\))?")
+_PCI_LOCATION = re.compile(
+    r"pci\s+bus\s+(\d+).*device\s+(\d+).*function\s+(\d+)",
+    re.I,
+)
+
+
+def _text(value):
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _clean_chip(text):
+    cleaned = _text(text)
+    cleaned = cleaned.replace("(R)", " ").replace("(r)", " ").replace("(TM)", " ").replace("(tm)", " ")
+    cleaned = cleaned.replace("®", " ").replace("™", " ")
+    cleaned = _ETHERNET_CONNECTION.sub(" ", cleaned)
+    cleaned = _CHIP_TAIL.sub("", cleaned)
+    cleaned = re.sub(r"(?i)\s+usb\s*[\d.]*\s*(?:to\s+)?(?:gigabit|fast)?\s*$", "", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip(" -")
+
+
+def chip_name(item):
+    """Short chip name. Falls back to the Windows connection name."""
+    if not isinstance(item, dict):
+        return ""
+    windows = _text(item.get("name"))
+    for key in ("description", "friendly"):
+        short = _clean_chip(item.get(key) or "")
+        if short:
+            return short
+    return windows
+
+
+def _mac_hex(mac):
+    return re.sub(r"[^0-9a-f]", "", _text(mac).lower())
+
+
+def mac_text(mac):
+    text = _mac_hex(mac)
+    if len(text) != 12 or text == "0" * 12 or text == "f" * 12:
+        return ""
+    return ":".join(text[i : i + 2] for i in range(0, 12, 2))
+
+
+def mac_tail(mac):
+    text = _mac_hex(mac)
+    if len(text) < 6:
+        return ""
+    tail = text[-6:]
+    return ":".join(tail[i : i + 2] for i in range(0, 6, 2))
+
+
+def hardware_ids(pnp):
+    """USB VID:PID or PCI vendor:device. The instance serial is left out."""
+    text = _text(pnp)
+    ven = re.search(r"VEN_([0-9A-Fa-f]{4})", text)
+    dev = re.search(r"DEV_([0-9A-Fa-f]{4})", text)
+    if ven and dev:
+        return f"PCI {ven.group(1).upper()}:{dev.group(1).upper()}"
+    vid = re.search(r"VID_([0-9A-Fa-f]{4})", text)
+    pid = re.search(r"PID_([0-9A-Fa-f]{4})", text)
+    if vid and pid:
+        return f"USB {vid.group(1).upper()}:{pid.group(1).upper()}"
+    return ""
+
+
+def bus_text(item):
+    """Where the adapter sits: PCI bus, or a USB port."""
+    if not isinstance(item, dict):
+        return ""
+    bus = _text(item.get("bus"))
+    device = _text(item.get("device"))
+    function = _text(item.get("function"))
+    if bus != "" and device != "":
+        return f"PCI {bus}:{device}.{function or '0'}"
+    location = _text(item.get("location"))
+    port = re.search(r"Port_#0*(\d+)", location, re.I)
+    hub = re.search(r"Hub_#0*(\d+)", location, re.I)
+    if port:
+        text = f"USB port {int(port.group(1))}"
+        if hub:
+            text = f"{text}, hub {int(hub.group(1))}"
+        return text
+    pci = _PCI_LOCATION.search(location)
+    if pci:
+        return f"PCI {int(pci.group(1))}:{int(pci.group(2))}.{int(pci.group(3))}"
+    reported = _text(item.get("bus_reported"))
+    if reported and reported.casefold() not in {"ethernet controller"}:
+        return reported
+    return ""
+
+
+def _menu_part(parts, text):
+    cleaned = _text(text)
+    if not cleaned:
+        return
+    if cleaned.casefold() in {part.casefold() for part in parts}:
+        return
+    parts.append(cleaned)
+
+
+def adapter_menu(item, role):
+    """WAN or LAN choice. The chip, the slot, the Windows name, and a MAC tail."""
+    if not isinstance(item, dict):
+        return ""
+    kind = _text(item.get("kind"))
+    parts = []
+    if role == "lan" and kind == "wifi":
+        parts.append("Wi-Fi hotspot")
+    elif kind == "wifi":
+        parts.append("Wi-Fi")
+        _menu_part(parts, item.get("ssid"))
+    else:
+        parts.append("Ethernet")
+    _menu_part(parts, chip_name(item))
+    _menu_part(parts, bus_text(item))
+    _menu_part(parts, item.get("name"))
+    _menu_part(parts, mac_tail(item.get("mac")))
+    return " · ".join(parts)
+
+
+def advanced_lines(rows):
+    """Advanced properties that have a value. Blank MAC overrides are skipped."""
+    found = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        name = _text(row.get("name") or row.get("Name"))
+        raw = row.get("value")
+        if raw is None:
+            raw = row.get("Value")
+        value = _text(raw)
+        if not name or not value:
+            continue
+        if len(found) >= 64:
+            break
+        found.append(f"{name}: {value}")
+    return found
+
+
+def adapter_detail(item):
+    """Chip, bus, driver, and the adapter's advanced settings."""
+    if not isinstance(item, dict):
+        return ""
+    lines = []
+    chip = chip_name(item)
+    full = _text(item.get("description") or item.get("friendly"))
+    if full and full.casefold() != chip.casefold():
+        lines.append(full)
+    elif chip:
+        lines.append(chip)
+    place = []
+    bus = bus_text(item)
+    if bus:
+        place.append(bus)
+    reported = _text(item.get("bus_reported"))
+    if reported and reported.casefold() not in {"ethernet controller"} and reported.casefold() not in bus.casefold():
+        place.append(reported)
+    ident = hardware_ids(item.get("pnp"))
+    if ident and ident.casefold() not in " ".join(place).casefold():
+        place.append(ident)
+    if place:
+        lines.append(" · ".join(place))
+    windows = _text(item.get("name"))
+    if windows and windows.casefold() not in {line.casefold() for line in lines}:
+        lines.append(f"Windows name {windows}")
+    driver = []
+    for key in ("driver_file", "driver_version", "driver_date"):
+        part = _text(item.get(key))
+        if part:
+            driver.append(part)
+    maker = _text(item.get("maker"))
+    if maker and maker.casefold() not in {"microsoft", "windows"}:
+        driver.append(maker)
+    if driver:
+        lines.append("Driver " + " · ".join(driver))
+    meta = []
+    mac = mac_text(item.get("mac"))
+    if mac:
+        meta.append(mac)
+    speed = _text(item.get("speed"))
+    if speed and speed.casefold() not in {"0", "0 bps", "0 mbps"}:
+        meta.append(speed)
+    status = _text(item.get("status"))
+    if status:
+        meta.append(status)
+    radios = _text(item.get("radios"))
+    if radios:
+        meta.append(radios)
+    if meta:
+        lines.append(" · ".join(meta))
+    if item.get("virtual"):
+        lines.append("Virtual adapter")
+    advanced = advanced_lines(item.get("advanced"))
+    if advanced:
+        lines.append("Advanced")
+        lines.extend(advanced)
+    return "\n".join(lines)
+
+
+def wifi_drivers():
+    """Radio types for each Wi-Fi interface. Read-only."""
+    try:
+        text = _run(["netsh", "wlan", "show", "drivers"], timeout=15)
+    except ShareError:
+        return []
+    rows = []
+    current = {"name": "", "radios": "", "hosted": False}
+    seen = False
+    for line in text.splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip().lower()
+        value = value.strip()
+        if key == "interface name":
+            if seen:
+                rows.append(current)
+            current = {"name": value, "radios": "", "hosted": False}
+            seen = True
+        elif key == "radio types supported":
+            current["radios"] = value
+            seen = True
+        elif key == "hosted network supported":
+            current["hosted"] = value.lower().startswith("yes")
+            seen = True
+    if seen:
+        rows.append(current)
+    return rows
+
+
+def _advanced(raw):
+    rows = []
+    for entry in as_list(raw):
+        if not isinstance(entry, dict):
+            continue
+        name = _text(entry.get("Name") or entry.get("name"))
+        value = _text(entry.get("Value") if "Value" in entry else entry.get("value"))
+        if not name:
+            continue
+        rows.append({"name": name, "value": value[:160]})
+        if len(rows) >= 64:
+            break
+    return rows
+
+
+def _attach_radios(adapters):
+    try:
+        drivers = wifi_drivers()
+    except (ShareError, OSError):
+        return
+    if not drivers:
+        return
+    by_name = {row["name"]: row for row in drivers if row.get("name")}
+    physical = [item for item in adapters if item.get("kind") == "wifi" and not item.get("virtual")]
+    for item in physical:
+        match = by_name.get(item.get("name") or "")
+        if match and match.get("radios"):
+            item["radios"] = match["radios"]
+    missing = [item for item in physical if not item.get("radios")]
+    radio_rows = [row for row in drivers if row.get("radios")]
+    if len(missing) == 1 and len(radio_rows) == 1:
+        missing[0]["radios"] = radio_rows[0]["radios"]
+
+
 def snapshot():
     """Adapters, addresses, and the default route. Does not change anything."""
     data = run_ps(
         """
 $adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
-  [pscustomobject]@{
+  $description = [string]$_.InterfaceDescription
+  if (-not $description) { $description = [string]$_.DriverDescription }
+  $row = [pscustomobject]@{
     Name = [string]$_.Name
     Index = [int]$_.ifIndex
     Mac = [string]$_.MacAddress
     Status = [string]$_.Status
     Media = [string]$_.MediaType
     Physical = [string]$_.PhysicalMediaType
-    Description = [string]$_.InterfaceDescription
+    Description = $description
     Virtual = [bool]$_.Virtual
     Driver = [string]$_.DriverName
+    DriverFile = [string]$_.DriverFileName
+    DriverVersion = [string]$_.DriverVersion
+    DriverDate = $(if ($_.DriverDate) { '{0:yyyy-MM-dd}' -f $_.DriverDate } else { '' })
+    Speed = [string]$_.LinkSpeed
     Pnp = [string]$_.PnPDeviceID
     Maker = [string]$_.DriverProvider
     Friendly = ''
+    Bus = ''
+    Device = ''
+    Function = ''
+    Location = ''
+    BusReported = ''
+    Advanced = @()
   }
-})
-foreach ($row in $adapters) {
-  if (-not $row.Pnp) { continue }
+  # Pipe the adapter. -Name treats * in "Local Area Connection* 9" as a wildcard.
   try {
-    $dev = Get-PnpDevice -InstanceId $row.Pnp -ErrorAction SilentlyContinue
-    if ($dev) {
-      $row.Friendly = [string]$dev.FriendlyName
-      if ($dev.Manufacturer) { $row.Maker = [string]$dev.Manufacturer }
+    $hw = $_ | Get-NetAdapterHardwareInfo -ErrorAction SilentlyContinue
+    if ($hw -is [System.Array]) { $hw = $hw | Select-Object -First 1 }
+    if ($hw) {
+      if ($null -ne $hw.Bus) { $row.Bus = [string]$hw.Bus }
+      if ($null -ne $hw.Device) { $row.Device = [string]$hw.Device }
+      if ($null -ne $hw.Function) { $row.Function = [string]$hw.Function }
     }
   } catch {}
-}
+  if ($row.Pnp) {
+    try {
+      $dev = Get-PnpDevice -InstanceId $row.Pnp -ErrorAction SilentlyContinue
+      if ($dev) {
+        $row.Friendly = [string]$dev.FriendlyName
+        if ($dev.Manufacturer) { $row.Maker = [string]$dev.Manufacturer }
+      }
+    } catch {}
+    try {
+      $props = @(Get-PnpDeviceProperty -InstanceId $row.Pnp -KeyName @(
+        'DEVPKEY_Device_LocationInfo',
+        'DEVPKEY_Device_BusReportedDeviceDesc'
+      ) -ErrorAction SilentlyContinue)
+      foreach ($prop in $props) {
+        $key = [string]$prop.KeyName
+        $val = [string]$prop.Data
+        if ($key -like '*LocationInfo*') { $row.Location = $val }
+        elseif ($key -like '*BusReported*') { $row.BusReported = $val }
+      }
+    } catch {}
+  }
+  try {
+    $adv = @($_ | Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue |
+      Select-Object -First 64 | ForEach-Object {
+        $value = ''
+        if ($null -ne $_.DisplayValue) { $value = [string]$_.DisplayValue }
+        if ($value.Length -gt 160) { $value = $value.Substring(0, 160) }
+        [pscustomobject]@{ Name = [string]$_.DisplayName; Value = $value }
+      })
+    $row.Advanced = $adv
+  } catch {}
+  $row
+})
 $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
   Where-Object { $_.IPAddress -notlike '127.*' } |
   ForEach-Object {
@@ -354,7 +673,8 @@ $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyCon
     }
   })
 [pscustomobject]@{ Adapters = $adapters; Addresses = $addresses; Routes = $routes; Dns = $dns }
-"""
+""",
+        timeout=90,
     )
     radios = wifi_interfaces()
     by_name = {row.get("name", ""): row for row in radios}
@@ -381,6 +701,7 @@ $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyCon
             "mac": (row.get("Mac") or "").lower(),
             "status": row.get("Status") or "",
             "description": description,
+            "friendly": row.get("Friendly") or "",
             "virtual": bool(row.get("Virtual")),
             "kind": kind,
             "ssid": radio.get("ssid") or "",
@@ -388,11 +709,25 @@ $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyCon
             "ipv4": "",
             "phone": bool(phone),
             "phone_name": "" if phone in {"", "Android phone"} else phone,
+            "driver_file": _text(row.get("DriverFile")),
+            "driver_version": _text(row.get("DriverVersion")),
+            "driver_date": _text(row.get("DriverDate")),
+            "maker": _text(row.get("Maker")),
+            "speed": _text(row.get("Speed")),
+            "bus": _text(row.get("Bus")),
+            "device": _text(row.get("Device")),
+            "function": _text(row.get("Function")),
+            "location": _text(row.get("Location")),
+            "bus_reported": _text(row.get("BusReported")),
+            "pnp": _text(row.get("Pnp")),
+            "advanced": _advanced(row.get("Advanced")),
+            "radios": "",
         }
         hidden.append(item)
         if not kind or item["status"].lower() in {"disabled", "not present"}:
             continue
         adapters.append(item)
+    _attach_radios(adapters)
     addresses = []
     by_index = {item["index"]: item for item in hidden}
     for row in as_list(data.get("Addresses") if isinstance(data, dict) else None):
@@ -474,10 +809,16 @@ def wan_text(snap, source_index):
         if adapter.get("phone_name"):
             label = f"{label} · {adapter['phone_name']}"
     elif adapter["kind"] == "wifi":
-        name = adapter["ssid"] or adapter["name"]
+        name = adapter.get("ssid") or chip_name(adapter) or adapter["name"]
         label = f"Wi-Fi {name}"
+        bus = bus_text(adapter)
+        if bus and bus not in label:
+            label = f"{label} · {bus}"
     else:
-        label = f"Ethernet {adapter['name']}"
+        label = f"Ethernet {chip_name(adapter) or adapter['name']}"
+        bus = bus_text(adapter)
+        if bus and bus not in label:
+            label = f"{label} · {bus}"
     if adapter.get("ipv4"):
         label = f"{label} {adapter['ipv4']}"
     if route and route.get("gateway"):
@@ -592,7 +933,110 @@ def restore_forwarding(index, family, previous):
     )
 
 
-def start_nat(prefix):
+def nat_class_missing(detail):
+    """True when Windows has no MSFT_NetNat class for New-NetNat to use."""
+    text = str(detail or "").lower()
+    return (
+        "0x80041010" in text
+        or "invalid class" in text
+        or "clase no válida" in text
+        or "provider load failure" in text
+    )
+
+
+def _win_nat_ready():
+    # New-NetNat needs MSFT_NetNat. Windows omits that class unless the
+    # Hyper-V NAT provider is installed, and the call then fails with
+    # "Invalid class" (HRESULT 0x80041010).
+    try:
+        answer = run_ps(
+            """
+$class = Get-CimClass -Namespace root/StandardCimv2 -ClassName MSFT_NetNat -ErrorAction SilentlyContinue
+if ($class) { 'ready' } else { 'missing' }
+"""
+        )
+    except ShareError:
+        return False
+    return str(answer or "").strip().lower() == "ready"
+
+
+def ics_prefix_error(prefix):
+    """Internet Connection Sharing can only hand out one /24."""
+    try:
+        iface = ipaddress.ip_interface(prefix)
+    except ValueError:
+        return "That address cannot be shared."
+    if iface.network.prefixlen != 24:
+        return "Windows on this computer can only share a /24 network. Choose an address like 10.42.0.1/24."
+    return ""
+
+
+def connection_sharing_script(wan_index, lan_index, action):
+    """PowerShell that turns Internet Connection Sharing on or off for two adapters."""
+    try:
+        wan_index = int(wan_index)
+        lan_index = int(lan_index)
+    except (TypeError, ValueError) as exc:
+        raise ShareError("Windows could not find the adapter to share.") from exc
+    if action not in {"start", "stop"}:
+        raise ShareError("Windows could not change Internet Connection Sharing.")
+    if action == "start" and (wan_index <= 0 or lan_index <= 0 or wan_index == lan_index):
+        raise ShareError("Internet Connection Sharing needs a WAN adapter and a different LAN adapter.")
+    if action == "stop":
+        change = """
+    if ($cfg.SharingEnabled) { $cfg.DisableSharing() }
+"""
+        guard = ""
+    else:
+        change = """
+    $kind = [int]$cfg.SharingConnectionType
+    $want = $(if ($name -eq $wanName) { 0 } else { 1 })
+    if ($cfg.SharingEnabled -and $kind -ne $want) { $cfg.DisableSharing() }
+    if (-not $cfg.SharingEnabled) { $cfg.EnableSharing($want) }
+"""
+        guard = """
+  } else {
+    $other = $share.INetSharingConfigurationForINetConnection($conn)
+    if ($other.SharingEnabled) {
+      throw "Windows is already sharing $($props.Name). Turn that off, then start Connectite again."
+    }
+"""
+    return f"""
+$share = New-Object -ComObject HNetCfg.HNetShare
+function ConnectionName([int]$index) {{
+  $row = Get-CimInstance -ClassName Win32_NetworkAdapter | Where-Object {{ $_.InterfaceIndex -eq $index }} | Select-Object -First 1
+  $name = [string]$row.NetConnectionID
+  if (-not $name) {{ throw "Windows could not find a connection for adapter $index." }}
+  return $name
+}}
+$wanIndex = {wan_index}
+$lanIndex = {lan_index}
+if ('{action}' -eq 'start') {{
+  $wanName = ConnectionName $wanIndex
+  $lanName = ConnectionName $lanIndex
+}} else {{
+  $wanName = ''
+  $lanName = ''
+  try {{ $wanName = ConnectionName $wanIndex }} catch {{ $wanName = '' }}
+  try {{ $lanName = ConnectionName $lanIndex }} catch {{ $lanName = '' }}
+  if (-not $wanName -and -not $lanName) {{ 'ok'; return }}
+}}
+if ('{action}' -eq 'start') {{
+  $service = Get-Service -Name SharedAccess -ErrorAction SilentlyContinue
+  if ($service -and $service.Status -ne 'Running') {{ Start-Service SharedAccess }}
+}}
+foreach ($conn in $share.EnumEveryConnection) {{
+  $props = $share.NetConnectionProps($conn)
+  $name = [string]$props.Name
+  if ($name -eq $wanName -or $name -eq $lanName) {{
+    $cfg = $share.INetSharingConfigurationForINetConnection($conn)
+{change}{guard}  }}
+}}
+'ok'
+"""
+
+
+def _start_win_nat(prefix):
     network = str(ipaddress.ip_interface(prefix).network)
     existing = run_ps(
         """
@@ -614,14 +1058,53 @@ def start_nat(prefix):
     )
 
 
-def stop_nat():
+def _start_connection_sharing(wan_index, lan_index):
+    run_ps(connection_sharing_script(wan_index, lan_index, "start"), timeout=90, sta=True)
+
+
+def start_nat(prefix, wan_index=0, lan_index=0, scope_ready=False):
+    """Start NAT. Returns 'winnat' or 'ics', and any scope values to restore later."""
+    if _win_nat_ready():
+        _start_win_nat(prefix)
+        return "winnat", {}
+    problem = ics_prefix_error(prefix)
+    if problem:
+        raise ShareError(problem)
+    previous = {}
+    if not scope_ready:
+        try:
+            previous = set_scope_address(str(ipaddress.ip_interface(prefix).ip))
+        except OSError as exc:
+            raise ShareError("Windows could not prepare Internet Connection Sharing.") from exc
+    try:
+        _start_connection_sharing(wan_index, lan_index)
+    except Exception:
+        if previous:
+            try:
+                restore_scope_address(previous)
+            except OSError:
+                pass
+        raise
+    return "ics", previous
+
+
+def stop_nat(wan_index=0, lan_index=0):
     run_ps(
         """
-$nat = Get-NetNat -Name Connectite -ErrorAction SilentlyContinue
-if ($nat) { Remove-NetNat -Name Connectite -Confirm:$false | Out-Null }
+try {
+  $nat = Get-NetNat -Name Connectite -ErrorAction Stop
+  if ($nat) { Remove-NetNat -Name Connectite -Confirm:$false | Out-Null }
+} catch {
+  $text = "$_"
+  if ($text -notmatch '0x80041010' -and $text -notmatch 'Invalid class' -and $text -notmatch 'Provider load failure') {
+    throw
+  }
+}
 'ok'
 """
     )
+    if int(wan_index or 0) > 0 and int(lan_index or 0) > 0:
+        run_ps(connection_sharing_script(wan_index, lan_index, "stop"), timeout=90, sta=True)
 
 
 def allow_lan(name):
@@ -1143,7 +1626,7 @@ def restore_saved(state=None):
     index = int(state.get("lan_index") or 0)
     name = state.get("lan_name") or ""
     try:
-        stop_nat()
+        stop_nat(state.get("ics_wan_index") or 0, state.get("ics_lan_index") or 0)
     except ShareError as exc:
         errors.append(str(exc))
     try:
