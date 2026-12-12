@@ -1,5 +1,5 @@
 Connectite for Windows
-v0.8.7 beta
+v0.8.8 beta
 Easy software router
 By Owen Brady
 
@@ -37,11 +37,11 @@ Starting and stopping
 
 Press Start sharing. Windows asks for administrator approval the first time, and again after you stop. Approve that prompt. Connectite cannot change adapters, DHCP, or the firewall without it.
 
-Stay awake while routing keeps this computer awake, including with the lid closed, until you press Stop sharing. Closing the window hides Connectite in the notification area and leaves the router running. Click the icon for Start, Stop, Open, Help, About, and Quit. Start is grey while a share is running, and Stop is grey when it is not. Quit closes the window and still leaves the router running. Press Stop sharing when you want the LAN adapter to go back to a normal DHCP client.
+Stay awake while routing keeps this computer awake, including with the lid closed, until you press Stop sharing. Closing the window hides Connectite in the notification area and leaves the router running. Left-click the icon to open the window. Right-click it for Start, Stop, Open, Help, About, Update, and Quit. Start is grey while a share is running, and Stop is grey when it is not. Update downloads the latest release from GitHub and opens it again. A share that is already running stays up. Quit stops sharing and closes Connectite. Press Stop sharing when you want the LAN adapter to go back to a normal DHCP client and leave the window open.
 
 Select a device and pin it to keep that address. A name such as asus is reached as asus.lan. connectite.lan is this computer. Pins and names apply the next time sharing starts.
 
-Closing the window hides Connectite in the notification area and leaves sharing running. It does not stop the router, the DHCP service, or the status page. Quit does the same. Removing Connectite also leaves a running share up. Press Stop sharing first.
+Closing the window or minimizing it hides Connectite in the notification area and leaves sharing running. It does not stop the router, the DHCP service, or the status page. Quit does. It stops the share and closes Connectite, including when Stop sharing did not finish. Removing Connectite still leaves a running share up. Press Stop sharing or Quit first.
 
 Stop sharing turns the LAN adapter back into a DHCP client. It does not put back an address that was typed in by hand before.
 
