@@ -100,3 +100,4 @@ Adjust **IP range and DNS** before starting a share to customize defaults (chang
 - **Hotspot starts on a different subnet**: Hosted Network was unavailable on your driver, so Connectite fell back to Windows Mobile Hotspot (which enforces `/24` and Windows DHCP).
 - **Downstream router receives an address, but clients behind it do not**: When upstream supplies a larger block (such as a `/62` or `/56`), Connectite delegates spare `/64` prefixes via DHCPv6-PD once the downstream router requests one.
 - **LAN Ethernet adapter did not return to DHCP after stopping**: Click **Stop sharing** again, or run `py -3 connectite.py --restore` and approve the UAC prompt.
+
