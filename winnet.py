@@ -37,6 +37,44 @@ HIDE = (
     "wifi direct",
     "hosted network",
 )
+# USB idVendor values for handsets. Dongle vendors stay ordinary Ethernet.
+_PHONE_VENDORS = frozenset(
+    {
+        "18d1",  # Google
+        "04e8",  # Samsung
+        "22b8",  # Motorola
+        "0bb4",  # HTC
+        "2717",  # Xiaomi
+        "2a70",  # OnePlus
+        "22d9",  # OPPO
+        "2d95",  # vivo
+        "0fce",  # Sony
+        "1004",  # LG
+        "04c5",  # Fujitsu
+        "04dd",  # Sharp
+    }
+)
+_NIC_VENDORS = frozenset(
+    {
+        "0b95",  # ASIX
+        "0bda",  # Realtek
+        "0fe6",  # Davicom
+        "9710",  # MosChip
+        "2357",  # TP-Link
+        "2001",  # D-Link
+        "13b1",  # Linksys
+        "0846",  # Netgear
+        "0df6",  # Sitecom
+        "07a6",  # ADMtek
+        "7392",  # Edimax
+    }
+)
+_PHONE_GENERIC = frozenset({"", "android", "rndis", "ncm", "linux", "gadget", "usb", "microsoft", "windows"})
+_NOT_A_PHONE = re.compile(r"ethernet|gigabit|\blan\b|dock|adapter|ax881|rtl815", re.I)
+_GENERIC_PHONE_TEXT = re.compile(
+    r"remote ndis|rndis|compatible device|usb ethernet|cdc|ncm|gadget|network adapter",
+    re.I,
+)
 SCOPE_KEY = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters"
 STATE_NAME = "state.json"
 
@@ -184,6 +222,70 @@ def hosted_supported():
     return False
 
 
+def _phone_model(manufacturer, product):
+    product = re.sub(r"[_\s]+android$", "", (product or "").strip(), flags=re.I).strip(" _")
+    manufacturer = (manufacturer or "").strip()
+    if product.lower() not in _PHONE_GENERIC and "rndis" not in product.lower():
+        return product
+    if manufacturer.lower() not in _PHONE_GENERIC:
+        return manufacturer
+    return ""
+
+
+def android_phone_name(driver, vendor, manufacturer, product):
+    """Model name, 'Android phone', or '' when this port is not a USB phone."""
+    driver = os.path.basename(driver or "")
+    vendor = (vendor or "").lower()
+    if vendor in _NIC_VENDORS:
+        return ""
+    rndis = driver == "rndis_host"
+    gadget = driver in {"cdc_ncm", "cdc_ether"}
+    text = f"{manufacturer} {product}".lower()
+    handset = vendor in _PHONE_VENDORS or "android" in text
+    if gadget and _NOT_A_PHONE.search(product or ""):
+        return ""
+    if not rndis and not (gadget and handset):
+        return ""
+    return _phone_model(manufacturer, product) or "Android phone"
+
+
+def _usb_vendor(pnp):
+    match = re.search(r"VID_([0-9A-Fa-f]{4})", pnp or "")
+    if not match:
+        return ""
+    return match.group(1).lower()
+
+
+def _windows_phone_driver(driver, description):
+    blob = f"{driver} {description}".lower()
+    if "rndis" in blob or "remote ndis" in blob or "usb8023" in blob:
+        return "rndis_host"
+    if "ncm" in blob or "cdc" in blob:
+        return "cdc_ncm"
+    return os.path.basename(driver or "")
+
+
+def _windows_phone_product(description, friendly):
+    for text in (friendly, description):
+        cleaned = (text or "").strip()
+        if cleaned and not _GENERIC_PHONE_TEXT.search(cleaned):
+            return cleaned
+    return ""
+
+
+def android_phone_from_windows(driver, pnp, description, manufacturer, friendly=""):
+    """Android USB tethering, from the Windows driver and USB id. '' for a normal adapter."""
+    maker = (manufacturer or "").strip()
+    if maker.lower() in {"microsoft", "windows"}:
+        maker = ""
+    return android_phone_name(
+        _windows_phone_driver(driver, f"{description} {friendly}"),
+        _usb_vendor(pnp),
+        maker,
+        _windows_phone_product(description, friendly),
+    )
+
+
 def _kind(media, physical, description):
     blob = f"{media} {physical} {description}".lower()
     if any(word in blob for word in HIDE):
@@ -209,8 +311,22 @@ $adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     Physical = [string]$_.PhysicalMediaType
     Description = [string]$_.InterfaceDescription
     Virtual = [bool]$_.Virtual
+    Driver = [string]$_.DriverName
+    Pnp = [string]$_.PnPDeviceID
+    Maker = [string]$_.DriverProvider
+    Friendly = ''
   }
 })
+foreach ($row in $adapters) {
+  if (-not $row.Pnp) { continue }
+  try {
+    $dev = Get-PnpDevice -InstanceId $row.Pnp -ErrorAction SilentlyContinue
+    if ($dev) {
+      $row.Friendly = [string]$dev.FriendlyName
+      if ($dev.Manufacturer) { $row.Maker = [string]$dev.Manufacturer }
+    }
+  } catch {}
+}
 $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
   Where-Object { $_.IPAddress -notlike '127.*' } |
   ForEach-Object {
@@ -245,19 +361,33 @@ $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyCon
     adapters = []
     hidden = []
     for row in as_list(data.get("Adapters") if isinstance(data, dict) else None):
-        kind = _kind(row.get("Media", ""), row.get("Physical", ""), row.get("Description", ""))
+        description = row.get("Description") or ""
+        kind = _kind(row.get("Media", ""), row.get("Physical", ""), description)
+        phone = ""
+        if kind != "wifi":
+            phone = android_phone_from_windows(
+                row.get("Driver") or "",
+                row.get("Pnp") or "",
+                description,
+                row.get("Maker") or "",
+                row.get("Friendly") or "",
+            )
+        if phone and not kind:
+            kind = "ethernet"
         radio = by_name.get(row.get("Name", ""), {})
         item = {
             "name": row.get("Name") or "",
             "index": int(row.get("Index") or 0),
             "mac": (row.get("Mac") or "").lower(),
             "status": row.get("Status") or "",
-            "description": row.get("Description") or "",
+            "description": description,
             "virtual": bool(row.get("Virtual")),
             "kind": kind,
             "ssid": radio.get("ssid") or "",
             "profile": radio.get("profile") or "",
             "ipv4": "",
+            "phone": bool(phone),
+            "phone_name": "" if phone in {"", "Android phone"} else phone,
         }
         hidden.append(item)
         if not kind or item["status"].lower() in {"disabled", "not present"}:
@@ -339,7 +469,11 @@ def wan_text(snap, source_index):
     route = next((item for item in snap["routes"] if item["index"] == int(source_index)), None)
     if adapter is None:
         return "No internet. This computer is the network."
-    if adapter["kind"] == "wifi":
+    if adapter.get("phone"):
+        label = "Android phone"
+        if adapter.get("phone_name"):
+            label = f"{label} · {adapter['phone_name']}"
+    elif adapter["kind"] == "wifi":
         name = adapter["ssid"] or adapter["name"]
         label = f"Wi-Fi {name}"
     else:
