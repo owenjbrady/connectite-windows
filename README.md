@@ -1,138 +1,102 @@
 # Connectite for Windows
 
-Connectite is an easy software router for Windows. This is v0.8.14, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can plug an Android phone in over USB, turn on USB tethering, and share that internet the same way. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
+Connectite (`v0.8.14` beta) is a lightweight, zero-dependency software router for Windows 10 and Windows 11. Pair any upstream **WAN**—Ethernet, Wi-Fi, a USB-tethered Android phone, or no internet at all—with an Ethernet or Wi-Fi **LAN**, and Connectite handles IPv4/IPv6 addressing, DHCPv4/DHCPv6, prefix delegation, local `.lan` DNS, NTP, NAT, and a live status page across whichever adapters you have connected.
 
-## Install
+## Download & Install
 
-From this folder, build the setup program:
+Download [Connectite-Setup.exe](https://github.com/owenjbrady/connectite-windows/releases/download/v0.8.14/Connectite-Setup.exe) and run it, or build the setup executable from source:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build.ps1
 ```
 
-That gives you `dist\Connectite-Setup.exe`. Double-click it. Connectite installs for your user in `%LOCALAPPDATA%\Programs\Connectite`. It doesn't ask for an administrator password. Shortcuts land on the desktop and in the Start menu. They open with `pythonw.exe`, so you don't get a command window sitting behind the app.
+Running `dist\Connectite-Setup.exe` installs Connectite per-user under `%LOCALAPPDATA%\Programs\Connectite` without requiring administrator rights, and creates Desktop and Start Menu shortcuts that launch via `pythonw.exe` (no background console window).
 
-The setup looks for Python 3.15 or newer, with Tk. If that's already installed, it uses it, and it won't replace a copy that works. If it can't find one, it downloads Python 3.15.3 from python.org, checks the published checksum, and installs that copy for you. An older Python, such as 3.14 or 3.11, is left alone. Removing Connectite doesn't remove Python.
+- **Python runtime**: The installer detects any existing **Python 3.11 or newer** installation with Tk support and leaves it untouched. If none is found, it downloads the official Python 3.15.3 installer from `python.org`, verifies its SHA-256 checksum, and installs it for the current user. Older Python versions (such as 3.10) are left alone, and uninstalling Connectite does not remove Python.
+- **Install from an existing Python environment**:
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+  ```
 
-If Python is already installed, this works too:
+## How It Works
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-You pick a WAN and a LAN, then start sharing.
-
-The **WAN** is the connection this computer is already using. That can be Ethernet, Wi-Fi, a USB Android phone, or no internet at all. Pick it first. Traffic from the other devices goes out that way.
-
-For a phone, plug it in and turn on USB tethering. Connectite shows it as Android phone, or with the phone's name when Windows has one. The LAN is still Wi-Fi or another Ethernet adapter. The phone stays the internet connection. It isn't a choice for the LAN.
-
-The **LAN** is the network Connectite sets up for those devices. Use an Ethernet adapter, or have this computer broadcast Wi-Fi. This computer is the gateway. It hands out addresses, names like connectite.lan, and a status page, and it sends their internet traffic out the WAN.
-
-The lists name the chip, where it is plugged in, and the Windows name. Info under each list opens the driver and that adapter's advanced settings. That is how you tell two similar adapters apart.
-
-If you are feeding another router, plug the LAN adapter into that router's WAN port. The WAN and the LAN each need their own adapter. The WAN adapter stays on the network it is already on. The LAN adapter becomes the new network. The computer stays awake the whole time it is routing, even with the lid closed.
-
-If you pick no internet, you still get the local network. Devices can reach this computer and each other. They just don't get out to the internet.
-
-Windows asks you to approve it as administrator. Closing the window hides Connectite in the notification area and doesn't stop a share that's running. Left-click the icon to open the window. Right-click it for Start, Stop, Open, Help, About, Update, and Quit. Start is grey while a share is running, and Stop is grey when it is not. **Update** downloads the latest release from GitHub and opens it again. A share that is already running stays up. **Quit** stops the share and closes Connectite. Press **Stop sharing** when you want the share down and the window left open. That puts the LAN adapter back on DHCP.
+1. **Pick a WAN (Upstream)**: Choose your existing internet connection—Ethernet, Wi-Fi, a USB-tethered Android phone, or **No internet** for an isolated local network.
+   - **Android USB tethering**: Connect your phone over USB and enable USB tethering on the handset. Connectite displays it as `Android phone` (with the device model when Windows exposes one) and keeps it strictly as an upstream WAN option.
+2. **Pick a LAN (Downstream)**: Choose any Ethernet adapter or Wi-Fi adapter to host the new network. This computer acts as the gateway, assigning addresses, resolving local names such as `connectite.lan`, serving a status page, and forwarding traffic out the WAN.
+   - Adapter lists include the chipset, bus/port location, and Windows interface name; click **Info** beneath either list to inspect driver and advanced adapter details when distinguishing similar hardware.
+   - **Feeding another router**: Connect your LAN Ethernet adapter to the downstream router's WAN port. Keep WAN and LAN on separate adapters. Connectite prevents the machine from sleeping while routing—even when a laptop lid is closed.
+   - **Local-only mode**: Without a WAN, connected devices can still communicate with this computer and one another on the private LAN.
+3. **Approve elevation & share**: Windows prompts for administrator approval when starting or stopping a share because Connectite configures IP addresses, firewall rules, NAT, and privileged DHCP/DNS/HTTP sockets.
 
 ## Screenshots
 
-In this one, Ethernet is the internet connection and the LAN is a Wi-Fi broadcast. The names in the pictures are made up.
+Ethernet WAN shared over a Wi-Fi hotspot (adapter names shown are illustrative):
 
 ![Ethernet in, and a Wi-Fi broadcast out.](docs/images/ethernet-to-wifi.png)
 
-The other way around works too. Wi-Fi comes in, and the LAN is an Ethernet adapter. The broadcast settings stay hidden, because the LAN isn't Wi-Fi.
+Wi-Fi WAN shared over an Ethernet adapter (wireless broadcast controls stay hidden when Ethernet is selected as the LAN):
 
 ![Wi-Fi in, and Ethernet out.](docs/images/wifi-to-ethernet.png)
 
-Wi-Fi can come in on one adapter while a second adapter broadcasts the LAN. You need an adapter for each. The WAN adapter stays on its network. The other one is the hotspot.
+Wi-Fi WAN on one adapter shared via a second Wi-Fi adapter acting as the hotspot (each side requires its own physical adapter):
 
 ![Wi-Fi in, and a Wi-Fi hotspot out.](docs/images/wifi-to-wifi.png)
 
-The **Help** button in the window has the same guide.
+The **Help** button inside Connectite opens the same reference guide.
 
-## What you need
+## Requirements & Diagnostics
 
-Windows 10 or Windows 11. Connectite uses Python 3.15 or newer, with Tk. It doesn't need any extra Python packages. The setup program installs Python when this computer doesn't already have a new enough copy.
+- **OS**: Windows 10 or Windows 11
+- **Python**: Python 3.11 or newer with Tk (no third-party Python packages required)
 
-## Check this computer
-
-From this folder:
+Run non-destructive diagnostics from the repository folder:
 
 ```powershell
 py -3 connectite.py --check
-```
-
-This prints Python, whether the window is running as administrator, and the Ethernet and Wi-Fi adapters. It doesn't change them.
-
-```powershell
 py -3 connectite.py --test
 py -3 connectite.py --check-ui
 ```
 
-`--test` checks addresses, DNS, and DHCP replies, and that closing the window doesn't stop a share. `--check-ui` builds the window and closes it. Neither of those starts a share.
+- `--check` prints the Python version, elevation state, and detected Ethernet/Wi-Fi adapters without altering settings.
+- `--test` runs the unit and protocol test suite (addressing, DNS, DHCP, UI state, and packaging contracts).
+- `--check-ui` builds and closes the Tkinter window to verify GUI initialization.
 
-## Use
+## Usage
 
-Open **Connectite** from the desktop shortcut or the Start menu.
+Launch **Connectite** from the Desktop or Start Menu shortcut, pick your WAN and LAN, and click **Start sharing**.
 
-Pick the WAN first, then the LAN, then press **Start sharing**. No internet is fine for the WAN. A USB Android phone is fine too, once USB tethering is on. The LAN still comes up as a private network. To feed another router, plug the LAN adapter into that router's WAN port. If Windows has no NAT of its own, Connectite uses Internet Connection Sharing. That needs a /24, and Windows hands out the addresses.
+### Network, DNS & Wi-Fi Options
+Open **IP range and DNS** before starting a share to customize defaults (changes apply the next time a share starts; pinned devices also apply on the next start):
 
-You can pin a device so it keeps the same address, and give it a name like asus.lan. **Stay awake while routing** keeps the computer from sleeping when you close the lid. Closing the window or minimizing it hides Connectite in the notification area. Left-click the icon to open the window. Right-click it for Start, Stop, Open, Help, About, Update, and Quit. Sharing keeps running until you press **Stop sharing** or **Quit**. Quit also closes Connectite. **Stop sharing** puts the LAN adapter back on DHCP and leaves the window open. It doesn't bring back an address you had set by hand.
+- **IPv4 gateway**: `10.42.0.1/24`, `192.168.137.1/24`, `192.168.42.1/24`, `172.16.42.1/24`, `10.10.10.1/24`, or a custom subnet from `/16` to `/28`.
+- **IPv4 DHCP pool**: Standard range (e.g., `10.42.0.10–10.42.0.254` on `10.42.0.1/24`), entire subnet excluding the gateway, 20 addresses, or custom start/end bounds.
+- **IPv6 prefix**: Follow the upstream connection for public addressing, choose `fd42:4242:4242::/64`, `fd00:10:42::/64`, or `fd12:3456:789a::/64`, or enter a custom `/64`. (In local-only mode, automatic defaults to `fd42:4242:4242::1/64`.)
+- **IPv6 DHCP pool**: `::100–::1ff`, `::2–::ffff`, 20 addresses, or custom host bounds.
+- **Protocol toggles**: Disabling **IPv4 and DHCP** disables IPv4 gateway/pool/pin inputs; disabling **IPv6 and DHCP** disables IPv6 prefix/pool inputs. DNS remains configurable while either protocol is enabled.
+- **DNS**: Keep DNS on this computer (enables `connectite.lan` and pinned `.lan` names), or use Cloudflare, Google, Quad9, or up to four custom DNS servers.
+- **Wi-Fi hotspot**: Broadcast settings appear when a Wi-Fi adapter is selected as the LAN. Windows supports **WPA2 Personal** with an 8–63 character passphrase on **Automatic**, **2.4 GHz**, or **5 GHz** (Windows selects the channel). WPA3 Personal, Enhanced Open, and Open appear in the list for parity, but **Start sharing** fails explicitly rather than silently downgrading security.
+  - Connectite tries Windows Hosted Network first so your custom subnet and DHCP settings apply. If unavailable and a WAN is active, it falls back to Windows Mobile Hotspot (WPA2 only, `/24` subnet, Windows-managed DHCP). Local-only Wi-Fi shares do not use that fallback—use Ethernet for non-`/24` local-only shares.
+  - If your Windows edition lacks `MSFT_NetNat` (`WinNAT`), Connectite falls back to Internet Connection Sharing (requires a `/24` subnet with Windows-managed DHCP).
+  - If you select your current internet Ethernet adapter as the LAN, Connectite prompts for confirmation before taking it over.
 
-### Status page
+### Tray, Autostart & Status Page
+- **System tray**: Closing or minimizing the window hides Connectite to the notification area while routing stays up. Left-click to reopen; right-click for **Start**, **Stop**, **Open**, **Help**, **About**, **Update**, and **Quit**.
+- **Update & Stop**: **Update** fetches the latest GitHub release and restarts Connectite while keeping an active share online. **Stop sharing** restores the LAN adapter to DHCP and leaves the window open (previously set static IPs are not restored). **Quit** stops sharing and exits.
+- **Stay awake while routing**: Prevents suspend and lid-close sleep for the duration of the share.
+- **Start sharing when I log in**: Available once you have started a share; resumes your saved configuration on login without opening the window (UAC confirmation is still required).
+- **Status page**: While sharing is running, LAN devices can open `http://connectite.lan/` (when DNS is set to *This computer*) or the gateway IP (such as `http://10.42.0.1/`) once they hold a lease. The page displays gateway details, battery status, WAN connection, and visible clients—never the Wi-Fi passphrase.
 
-While sharing is on, open a browser on a device that's on the LAN and go to http://connectite.lan/ when DNS is This computer. The gateway address works too, such as http://10.42.0.1/ with the usual range.
+## Configuration & Uninstall
 
-The page isn't the Connectite window. The router serves it on the LAN. It shows the gateway, the battery, the WAN connection, and the devices Connectite can see. The Wi-Fi password isn't on it.
-
-connectite.lan starts working once the device picks up a new address. Closing the window leaves the page up. Stop sharing and it goes away.
-
-Open **IP range and DNS** before you start if you want something other than the defaults.
-
-- For IPv4 you can use 10.42.0.1/24, 192.168.137.1/24, 192.168.42.1/24, 172.16.42.1/24, 10.10.10.1/24, or type your own. The prefix can be from /16 to /28.
-- The IPv4 DHCP pool can be the standard range, the whole network except the gateway, 20 addresses, or a first and last address you pick. Standard on 10.42.0.1/24 is 10.42.0.10 through 10.42.0.254.
-- IPv6 can follow the prefix from the internet connection, or you can use fd42:4242:4242::/64, fd00:10:42::/64, fd12:3456:789a::/64, or type a /64. Taking it from the internet connection gives devices a public prefix. A range you pick yourself is a private IPv6 network. With no internet, the automatic choice is fd42:4242:4242::1/64.
-- The IPv6 DHCP pool can be ::100–::1ff, ::2–::ffff, 20 addresses, or a first and last host you pick.
-- DNS can stay on this computer, or you can use Cloudflare, Google, Quad9, or up to four addresses you enter.
-
-Turning **IPv4 and DHCP** off greys out the IPv4 address, the IPv4 DHCP pool, and the pinned addresses. Turning **IPv6 and DHCP** off greys out the IPv6 address and the IPv6 DHCP pool. DNS stays available while either one is on.
-
-If a share is already running, it keeps the ranges and DNS it started with. Stop it and start it again when you want a change to take effect. Pinned addresses take effect the next time sharing starts.
-
-The Wi-Fi name, encryption, and frequency only show up when the LAN is a Wi-Fi adapter. That's the network Connectite is broadcasting. Windows can broadcast **WPA2 Personal**. The password is 8 to 63 characters. WPA3 Personal, Enhanced Open, and Open are in the list, but Start sharing stops with an error instead of quietly switching them to WPA2. Frequency can be Automatic, 2.4 GHz, or 5 GHz. Windows picks the channel.
-
-Connectite tries the Windows hosted network first, so devices get the addresses you picked. If that can't start, and a WAN is connected, it can fall back to the Windows Mobile Hotspot. That fallback is WPA2 only, it needs a /24, and Windows hands out the addresses. A Wi-Fi share with no internet doesn't use that fallback. Use Ethernet if you want a different prefix length.
-
-The WAN and the LAN each need their own adapter. If you pick the Ethernet adapter this computer is using for the internet as the LAN, Connectite asks before it takes it.
-
-Turn on **Start sharing when I log in** after you've started a share once. Connectite brings that saved share up when you log in, without opening the window. Windows will ask for administrator approval again.
-
-## Where the settings live
-
-`%APPDATA%\Connectite\settings.json` keeps your choices, including the Wi-Fi password. Only your user can read that file.
-
-`%PROGRAMDATA%\Connectite` keeps the running share: `status.json`, `state.json`, and `engine.log`. The log doesn't contain the Wi-Fi password. Stop sharing, or `py -3 connectite.py --restore`, uses `state.json` to put the LAN adapter back on DHCP.
-
-## Remove
-
-Remove Connectite from Settings, under Apps. That takes off the shortcuts and the program files. It doesn't stop a share that's already running, and it doesn't delete `%APPDATA%\Connectite`. Stop the share in Connectite first if you want it down. Removing Connectite doesn't remove Python.
+- **User settings**: `%APPDATA%\Connectite\settings.json` (including the Wi-Fi passphrase, restricted to your Windows user account).
+- **Runtime state & logs**: `%PROGRAMDATA%\Connectite` holds `status.json`, `state.json` (used by **Stop sharing** and `py -3 connectite.py --restore` to return the LAN adapter to DHCP), and `engine.log` (passphrases redacted).
+- **Uninstall**: Remove **Connectite** from **Windows Settings → Apps**. This removes shortcuts and program files while leaving `%APPDATA%\Connectite` and Python untouched (stop any running share in Connectite first if you want it taken down).
 
 ## Troubleshooting
 
-**Windows asks for administrator approval.** Approve it. Sharing changes the adapter, the firewall, and DHCP. After you stop, the next start asks again.
-
-**You dismissed the prompt.** Press Start sharing again and approve it.
-
-**IPv6 says it's waiting for a prefix.** The router upstream hasn't given this computer a prefix yet. A private prefix you picked doesn't wait.
-
-**WPA3 is in the list, but start fails.** This Windows app can broadcast WPA2 Personal. Pick that, or share over Ethernet.
-
-**The hotspot came up on a different address.** The hosted network wasn't available, so Windows used Mobile Hotspot. That path needs a /24 and uses Windows DHCP. Ethernet can use the other ranges.
-
-**A router on the LAN has an address, but the devices behind it don't.** If upstream handed over a bigger block, IPv6 DHCP can give that router one of the spare prefixes. The router has to ask for a prefix. Connectite won't assign one until it does.
-
-**Stop sharing didn't put the cable back on the house network.** Press Stop sharing again, or run `py -3 connectite.py --restore` and approve the prompt. Connectite always puts that adapter back on DHCP.
-
-
+- **Windows prompts for administrator approval**: Approve the UAC prompt so Connectite can configure adapters, firewall rules, and DHCP; if cancelled, click **Start sharing** again.
+- **IPv6 reports "waiting for a prefix"**: Upstream has not delegated or advertised an IPv6 prefix yet; choosing a private prefix starts immediately.
+- **WPA3 / Enhanced Open fails to start**: Windows hotspot broadcasting in Connectite supports WPA2 Personal—switch to WPA2 Personal or share over Ethernet.
+- **Hotspot starts on a different subnet**: Hosted Network was unavailable on your driver, so Connectite fell back to Windows Mobile Hotspot (which enforces `/24` and Windows DHCP).
+- **Downstream router receives an address, but clients behind it do not**: When upstream supplies a larger block (such as a `/62` or `/56`), Connectite delegates spare `/64` prefixes via DHCPv6-PD once the downstream router requests one.
+- **LAN Ethernet adapter did not return to DHCP after stopping**: Click **Stop sharing** again, or run `py -3 connectite.py --restore` and approve the UAC prompt.
