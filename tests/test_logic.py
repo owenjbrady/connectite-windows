@@ -514,18 +514,31 @@ def test_adapter_hardware():
         assert "ethernet:4" in window.source_ids
         assert any(str(value).startswith("Wi-Fi hotspot · Atheros AR9271") for value in window.target.cget("values"))
         assert any("Intel I219-V" in str(value) for value in window.source.cget("values"))
-        window.target.current(window.target_ids.index("wifi:2"))
+        window.target.current(window.target_ids.index("ethernet:4"))
         window.source.current(window.source_ids.index("ethernet:4"))
         window._sync()
+        assert window.source_info.cget("text") == "Info  ˅"
+        assert window.target_info.cget("text") == "Info  ˅"
+        assert window.source_detail.winfo_manager() == ""
+        assert window.target_detail.winfo_manager() == ""
+        assert window.wifi.winfo_manager() == "pack"
+        window.target.current(window.target_ids.index("wifi:2"))
+        window._sync()
+        assert window.wifi.winfo_manager() == "pack"
+        window._toggle_info(window.target_info)
+        window._toggle_info(window.source_info)
+        assert window.target_info.cget("text") == "Info  ˄"
+        assert window.source_info.cget("text") == "Info  ˄"
+        assert window.source_detail.winfo_manager() == "pack"
+        assert window.target_detail.winfo_manager() == "pack"
         assert "Receive Buffers: 256" in str(window.target_detail.cget("text"))
         assert "athurx.sys" in str(window.target_detail.cget("text"))
         assert "USB port 5, hub 2" in str(window.target_detail.cget("text"))
         assert "Flow Control: Rx & Tx Enabled" in str(window.source_detail.cget("text"))
         assert "e1d65x64.sys" in str(window.source_detail.cget("text"))
-        assert window.source_detail.winfo_manager() == "pack"
-        assert window.target_detail.winfo_manager() == "pack"
-        assert not hasattr(window, "source_info")
-        assert not hasattr(window, "target_info")
+        window._toggle_info(window.target_info)
+        assert window.target_info.cget("text") == "Info  ˅"
+        assert window.target_detail.winfo_manager() == ""
         window._apply_adapters(
             {
                 "default_index": 2,
@@ -671,7 +684,7 @@ def test_protocol_fields_grey():
         window.target.current(window.target_ids.index("ethernet:1"))
         window._sync()
         assert window._target_id() == "ethernet:1"
-        assert window.wifi.winfo_manager() == ""
+        assert window.wifi.winfo_manager() == "pack"
         window._apply_adapters({
             "default_index": 8,
             "adapters": [

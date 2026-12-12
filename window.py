@@ -33,7 +33,7 @@ from netlogic import (
     normalize_reservations,
     save_settings,
 )
-from winnet import adapter_detail, adapter_menu, snapshot
+from winnet import adapter_advanced, adapter_detail, adapter_menu, snapshot
 
 APP_NAME = "Connectite for Windows"
 APP_AUTHOR = "Owen Brady"
@@ -824,17 +824,17 @@ class ShareWindow:
 
         self.source = self._combo("WAN")
         self.source.bind("<<ComboboxSelected>>", lambda _e: self._sync())
-        self._hint(
+        self.source_info, self.source_detail = self._info_toggle()
+        self.source_info._before = self._hint(
             "The connection this computer already has. Ethernet, Wi-Fi, or an Android phone over USB. "
             "Devices on the LAN reach the internet through it."
         )
-        self.source_detail = self._detail_box()
         self.target = self._combo("LAN")
         self.target.bind("<<ComboboxSelected>>", lambda _e: self._sync())
-        self._hint(
+        self.target_info, self.target_detail = self._info_toggle()
+        self.target_info._before = self._hint(
             "The network Connectite creates. Other devices use this Ethernet adapter, or join the Wi-Fi broadcast."
         )
-        self.target_detail = self._detail_box()
 
         self.wifi = ttk.LabelFrame(self.form, text="Broadcast network")
         self.wifi.pack(fill="x", padx=8, pady=6)
@@ -845,7 +845,8 @@ class ShareWindow:
         self.band.bind("<<ComboboxSelected>>", lambda _e: self._refill_channels())
         self.channel = self._combo_in(self.wifi, "Channel", ["Automatic"])
         self.password = self._entry(self.wifi, "Hotspot password")
-        ttk.Label(self.wifi, text="Windows chooses the channel.").pack(anchor="w", padx=8, pady=(0, 6))
+        self.wifi_note = ttk.Label(self.wifi, text="Windows chooses the channel.")
+        self.wifi_note.pack(anchor="w", padx=8, pady=(0, 6))
 
         self.ipv4, self.ipv4_on = self._checkbox(self.form, "IPv4 and DHCP", self._sync)
         self.ipv4.pack(anchor="w", padx=8)
@@ -938,11 +939,32 @@ class ShareWindow:
         self._wrapping.append(label)
         return label
 
-    def _detail_box(self):
+    def _info_toggle(self):
+        button = ttk.Button(self.form, text="Info  ˅")
+        button.configure(command=lambda b=button: self._toggle_info(b))
+        button.pack(anchor="w", padx=8, pady=(2, 0))
+        button._shown = False
+        button._before = None
         label = ttk.Label(self.form, justify="left", wraplength=500)
-        label.pack(anchor="w", fill="x", padx=16, pady=(2, 4))
         self._wrapping.append(label)
-        return label
+        button._detail = label
+        return button, label
+
+    def _toggle_info(self, button):
+        label = button._detail
+        if button._shown:
+            label.pack_forget()
+            button._shown = False
+            button.configure(text="Info  ˅")
+            return
+        label.pack(anchor="w", fill="x", padx=8, pady=(2, 0), before=button._before)
+        button._shown = True
+        button.configure(text="Info  ˄")
+        self._show_adapter_details()
+        if button is self.source_info:
+            self._load_advanced(self._source_id())
+        elif button is self.target_info:
+            self._load_advanced(self._target_id())
 
     def _open_portrait(self):
         left, top, screen_w, screen_h = _monitor_work(self.root)
@@ -1057,14 +1079,9 @@ class ShareWindow:
         self._preview()
 
     def _sync(self):
-        wifi = self._target_id().startswith("wifi:")
-        if wifi:
-            self.wifi.pack(fill="x", padx=8, pady=6, before=self.ipv4)
-        else:
-            self.wifi.pack_forget()
         security = self._pair_id(self.security, SECURITY_OPTIONS)
         if security in {"wpa2", "wpa3"}:
-            self.password.master.pack(fill="x", padx=8, pady=2)
+            self.password.master.pack(fill="x", padx=8, pady=2, before=self.wifi_note)
         else:
             self.password.master.pack_forget()
         self._show_row(self.address_custom, self._pair_id(self.address, ADDRESS_PRESETS) == "custom")
@@ -1359,11 +1376,36 @@ class ShareWindow:
             return ""
         return adapter_detail(item)
 
+    def _load_advanced(self, identity):
+        item = self._adapter_rows.get(identity)
+        if not item or item.get("advanced") is not None or not item.get("name"):
+            return
+        name = item["name"]
+
+        def work():
+            props = adapter_advanced(name)
+            if self._alive():
+                self.root.after(0, lambda: self._apply_advanced(identity, name, props))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_advanced(self, identity, name, props):
+        item = self._adapter_rows.get(identity)
+        if item and item.get("name") == name and item.get("advanced") is None:
+            item["advanced"] = props
+            self._show_adapter_details()
+
     def _show_adapter_details(self):
         if not hasattr(self, "source_detail"):
             return
-        self.source_detail.configure(text=self._detail_for(self._source_id()))
-        self.target_detail.configure(text=self._detail_for(self._target_id()))
+        if self.source_info._shown:
+            source_id = self._source_id()
+            self.source_detail.configure(text=self._detail_for(source_id))
+            self._load_advanced(source_id)
+        if self.target_info._shown:
+            target_id = self._target_id()
+            self.target_detail.configure(text=self._detail_for(target_id))
+            self._load_advanced(target_id)
 
     def _apply_adapters(self, snap):
         self.default_index = int(snap.get("default_index") or 0)
