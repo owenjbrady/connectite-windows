@@ -1333,8 +1333,33 @@ def test_security_and_protocol_hardening():
         assert "53902" in str(ui_win.page_link.cget("text"))
         ui_win._apply_status({"sharing": False})
         assert ui_win.page_link.winfo_manager() == ""
+
+        # 11. Hot-plug updates add new adapters, remove unplugged ones, and keep disconnected adapters out of WAN.
+        ui_win._apply_adapters({
+            "default_index": 4,
+            "adapters": [
+                {"kind": "ethernet", "index": 4, "name": "Ethernet 2", "status": "Up", "ipv4": "192.168.1.43"},
+                {"kind": "wifi", "index": 15, "name": "Wi-Fi", "status": "Disconnected", "ipv4": ""},
+            ],
+        })
+        assert "ethernet:4" in ui_win.source_ids
+        assert "wifi:15" not in ui_win.source_ids
+        assert "wifi:15" in ui_win.target_ids
+        ui_win._apply_adapters({
+            "default_index": 4,
+            "adapters": [
+                {"kind": "ethernet", "index": 4, "name": "Ethernet 2", "status": "Up", "ipv4": "192.168.1.43"},
+                {"kind": "ethernet", "index": 19, "name": "Ethernet 5", "status": "Up", "ipv4": "192.168.42.9", "phone": True, "phone_name": "Pixel"},
+            ],
+        })
+        assert "ethernet:19" in ui_win.source_ids
+        assert "wifi:15" not in ui_win.target_ids
     finally:
         ui_root.destroy()
+
+    assert winnet._pnp_present(r"USB\VID_0000&PID_0000\MISSING_999999") is False
+    snap_live = winnet._win32_snapshot()
+    assert snap_live is None or isinstance(snap_live.get("adapters"), list)
 
 
 def main():

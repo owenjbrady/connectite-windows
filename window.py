@@ -815,6 +815,7 @@ class ShareWindow:
             self.root.focus_force()
         except Exception:
             pass
+        self._pull_adapters()
 
     def _quit(self):
         if self._quitting:
@@ -918,6 +919,7 @@ class ShareWindow:
         self._bind_wheel()
 
         self.source = self._combo("WAN")
+        self.source.configure(postcommand=self._pull_adapters)
         self.source.bind("<<ComboboxSelected>>", lambda _e: self._sync())
         self.source_info, self.source_detail = self._info_toggle()
         self.source_info._before = self._hint(
@@ -925,6 +927,7 @@ class ShareWindow:
             "Devices on the LAN reach the internet through it."
         )
         self.target = self._combo("LAN")
+        self.target.configure(postcommand=self._pull_adapters)
         self.target.bind("<<ComboboxSelected>>", lambda _e: self._sync())
         self.target_info, self.target_detail = self._info_toggle()
         self.target_info._before = self._hint(
@@ -1446,10 +1449,7 @@ class ShareWindow:
         if not self._alive():
             return
         self._pull_status()
-        self._ticks += 1
-        if self._ticks >= 4:
-            self._ticks = 0
-            self._pull_adapters()
+        self._pull_adapters()
         self.root.after(2000, self._tick)
 
     def _pull_status(self):
@@ -1470,14 +1470,14 @@ class ShareWindow:
         try:
             snap = snapshot()
         except Exception as exc:
-            self._refreshing = False
             if self._alive():
                 msg = str(exc)
                 self.root.after(0, lambda msg=msg: self._show_error(msg))
             return
-        self._refreshing = False
+        finally:
+            self._refreshing = False
         if self._alive():
-            self.root.after(0, lambda: self._apply_adapters(snap))
+            self.root.after(0, lambda snap=snap: self._apply_adapters(snap))
 
     def _detail_for(self, identity):
         if identity in {"", "none"}:
@@ -1526,6 +1526,7 @@ class ShareWindow:
         for item in snap.get("adapters") or []:
             if item["kind"] not in {"ethernet", "wifi"}:
                 continue
+            status_l = str(item.get("status") or "").strip().lower()
             identity = f"{item['kind']}:{item['index']}"
             self._adapter_rows[identity] = item
             if item.get("phone"):
@@ -1538,9 +1539,23 @@ class ShareWindow:
                 target = adapter_menu(item, "lan")
             if item.get("ipv4"):
                 source = f"{source} · {item['ipv4']}"
-            sources.append((identity, source))
+            # Keep WAN limited to adapters that are actually online/connected.
+            if not status_l or status_l == "up" or item.get("ipv4"):
+                sources.append((identity, source))
             if target:
                 targets.append((identity, target))
+        sig = (
+            self.default_index,
+            tuple(sources),
+            tuple(targets),
+            tuple(
+                (k, v.get("status"), v.get("ipv4"), v.get("ssid"), v.get("speed"))
+                for k, v in sorted(self._adapter_rows.items())
+            ),
+        )
+        if sig == getattr(self, "_adapters_sig", None):
+            return
+        self._adapters_sig = sig
         source_keys = {key for key, _label in sources}
         target_keys = {key for key, _label in targets}
         saved_source = self.settings.get("source") or ""

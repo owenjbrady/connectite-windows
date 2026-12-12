@@ -924,6 +924,24 @@ def _reg_nic_map():
     return by_guid
 
 
+def _pnp_present(pnp):
+    """True when Windows Plug and Play currently sees the device plugged in."""
+    ident = _text(pnp)
+    if not ident:
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        cfg = ctypes.WinDLL("cfgmgr32")
+        cfg.CM_Locate_DevNodeW.argtypes = [ctypes.POINTER(wintypes.ULONG), wintypes.LPCWSTR, wintypes.ULONG]
+        cfg.CM_Locate_DevNodeW.restype = wintypes.ULONG
+        devnode = wintypes.ULONG()
+        return cfg.CM_Locate_DevNodeW(ctypes.byref(devnode), ident, 0) == 0
+    except OSError:
+        return True
+
+
 def _win32_wlan_info():
     """Return {GUID_UPPER: {'ssid': ..., 'profile': ...}} via wlanapi.dll, or None."""
     try:
@@ -1111,11 +1129,20 @@ def _win32_snapshot():
 
     size = wintypes.ULONG(0)
     flags = 0x10 | 0x80 | 0x100
-    iphlp.GetAdaptersAddresses(socket.AF_INET, flags, None, None, ctypes.byref(size))
+    iphlp.GetAdaptersAddresses(0, flags, None, None, ctypes.byref(size))
     if not size.value:
         return None
-    buf = ctypes.create_string_buffer(size.value)
-    if iphlp.GetAdaptersAddresses(socket.AF_INET, flags, None, buf, ctypes.byref(size)) != 0:
+    buf = None
+    for _ in range(3):
+        alloc = max(size.value + 4096, 16384)
+        buf = ctypes.create_string_buffer(alloc)
+        size.value = alloc
+        rc = iphlp.GetAdaptersAddresses(0, flags, None, buf, ctypes.byref(size))
+        if rc == 0:
+            break
+        if rc != 111:
+            return None
+    else:
         return None
 
     nic_map = _reg_nic_map()
@@ -1161,12 +1188,16 @@ def _win32_snapshot():
         guid = a.AdapterName.decode("ascii", "ignore").upper() if a.AdapterName else ""
         name = _text(a.FriendlyName)
         raw_desc = _text(a.Description)
+        index = int(a.IfIndex)
+        if_type = int(a.IfType)
         meta = nic_map.get(guid)
         if meta is None:
             desc_l = raw_desc.lower()
             name_l = name.lower()
             is_filter = "filter" in desc_l or "scheduler" in desc_l or "-wfp " in name_l or "-qos " in name_l
-            if is_filter or not ("hosted" in desc_l or "direct" in desc_l or "hotspot" in desc_l):
+            inferred_kind = _kind("", "", raw_desc, if_type=if_type)
+            is_hotspot = "hosted" in desc_l or "direct" in desc_l or "hotspot" in desc_l
+            if is_filter or (not is_hotspot and inferred_kind not in {"ethernet", "wifi"}):
                 continue
             meta = {
                 "pnp": "",
@@ -1180,12 +1211,10 @@ def _win32_snapshot():
                 "bus": "",
                 "device": "",
                 "function": "",
-                "virtual": True,
+                "virtual": is_hotspot,
                 "advanced": [],
             }
-        index = int(a.IfIndex)
         description = raw_desc or meta["description"]
-        if_type = int(a.IfType)
         kind = _kind("", "", description, if_type=if_type)
         plen = min(int(a.PhysicalAddressLength), 8)
         mac = ":".join(f"{b:02x}" for b in a.PhysicalAddress[:plen]) if plen == 6 else ""
@@ -1272,7 +1301,11 @@ def _win32_snapshot():
         if servers:
             dns.append({"index": index, "servers": servers})
 
-        if kind and status.lower() not in {"disabled", "not present"}:
+        if (
+            kind
+            and status.lower() not in {"disabled", "not present", "lowerlayerdown", "unknown", "dormant"}
+            and _pnp_present(meta["pnp"])
+        ):
             adapters.append(item)
 
     _attach_radios(adapters)
