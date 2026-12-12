@@ -1,6 +1,6 @@
 # Connectite for Windows
 
-Connectite is an easy software router for Windows. This is v0.8.10, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can plug an Android phone in over USB, turn on USB tethering, and share that internet the same way. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
+Connectite is an easy software router for Windows. This is v0.8.11, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can plug an Android phone in over USB, turn on USB tethering, and share that internet the same way. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
 
 ## Install
 
@@ -27,6 +27,8 @@ The **WAN** is the connection this computer is already using. That can be Ethern
 For a phone, plug it in and turn on USB tethering. Connectite shows it as Android phone, or with the phone's name when Windows has one. The LAN is still Wi-Fi or another Ethernet adapter. The phone stays the internet connection. It isn't a choice for the LAN.
 
 The **LAN** is the network Connectite sets up for those devices. Use an Ethernet adapter, or have this computer broadcast Wi-Fi. This computer is the gateway. It hands out addresses, names like connectite.lan, and a status page, and it sends their internet traffic out the WAN.
+
+The lists name the chip, where it is plugged in, and the Windows name. Under each list you can see the driver and that adapter's advanced settings. That is how you tell two similar adapters apart.
 
 If you are feeding another router, plug the LAN adapter into that router's WAN port. The WAN and the LAN each need their own adapter. The WAN adapter stays on the network it is already on. The LAN adapter becomes the new network. The computer stays awake the whole time it is routing, even with the lid closed.
 
@@ -75,7 +77,7 @@ py -3 connectite.py --check-ui
 
 Open **Connectite** from the desktop shortcut or the Start menu.
 
-Pick the WAN first, then the LAN, then press **Start sharing**. No internet is fine for the WAN. A USB Android phone is fine too, once USB tethering is on. The LAN still comes up as a private network. To feed another router, plug the LAN adapter into that router's WAN port.
+Pick the WAN first, then the LAN, then press **Start sharing**. No internet is fine for the WAN. A USB Android phone is fine too, once USB tethering is on. The LAN still comes up as a private network. To feed another router, plug the LAN adapter into that router's WAN port. If Windows has no NAT of its own, Connectite uses Internet Connection Sharing. That needs a /24, and Windows hands out the addresses.
 
 You can pin a device so it keeps the same address, and give it a name like asus.lan. **Stay awake while routing** keeps the computer from sleeping when you close the lid. Closing the window or minimizing it hides Connectite in the notification area. Left-click the icon to open the window. Right-click it for Start, Stop, Open, Help, About, Update, and Quit. Sharing keeps running until you press **Stop sharing** or **Quit**. Quit also closes Connectite. **Stop sharing** puts the LAN adapter back on DHCP and leaves the window open. It doesn't bring back an address you had set by hand.
 
