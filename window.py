@@ -35,7 +35,7 @@ from netlogic import (
 from winnet import snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8.9"
+APP_VERSION = "v0.8.10"
 APP_AUTHOR = "Owen Brady"
 _SHOW_MESSAGE_NAME = "Connectite.Show"
 
@@ -1318,19 +1318,30 @@ class ShareWindow:
     def _on_update(self):
         if self._busy or self._quitting or self._updating:
             return
-        self._show_window()
-        if update.install_mode() != "installed":
-            self._tell(
-                "This window is running from the source folder. Update works from the installed Connectite."
-            )
-            return
-        self._updating = True
-        self._busy = True
-        self.button.configure(state="disabled")
-        if self.update_button is not None:
-            self.update_button.configure(state="disabled")
-        self.subtitle.set("Checking…")
-        threading.Thread(target=self._update_worker, daemon=True).start()
+        try:
+            self._show_window()
+            if update.install_mode() != "installed":
+                self._tell(
+                    "This window is running from the source folder. Update works from the installed Connectite."
+                )
+                return
+            self._updating = True
+            self._busy = True
+            self.button.configure(state="disabled")
+            if self.update_button is not None:
+                self.update_button.configure(state="disabled")
+            self.subtitle.set("Checking…")
+            threading.Thread(target=self._update_worker, daemon=True).start()
+        except Exception as exc:
+            self._updating = False
+            self._busy = False
+            try:
+                self.button.configure(state="normal")
+                if self.update_button is not None:
+                    self.update_button.configure(state="normal")
+            except Exception:
+                pass
+            self._tell(f"Update could not start. {exc}", error=True)
 
     def _update_worker(self):
         error = ""
