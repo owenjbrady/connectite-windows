@@ -23,8 +23,8 @@ Running `dist\Connectite-Setup.exe` installs Connectite per-user under `%LOCALAP
 1. **Pick a WAN (Upstream)**: Choose your existing internet connection—Ethernet, Wi-Fi, a USB-tethered Android phone, or **No internet** for an isolated local network.
    - **Android USB tethering**: Connect your phone over USB and enable USB tethering on the handset. Connectite displays it as `Android phone` (with the device model when Windows exposes one) and keeps it strictly as an upstream WAN option.
 2. **Pick a LAN (Downstream)**: Choose any Ethernet adapter or Wi-Fi adapter to host the new network. This computer acts as the gateway, assigning addresses, resolving local names such as `connectite.lan`, serving a status page, and forwarding traffic out the WAN.
-   - Adapter lists include the chipset, bus/port location, and Windows interface name; driver details and advanced adapter settings appear directly beneath each list in the main window when distinguishing similar hardware.
-   - **Feeding another router**: Connect your LAN Ethernet adapter to the downstream router's WAN port. Keep WAN and LAN on separate adapters. Connectite prevents the machine from sleeping while routing—even when a laptop lid is closed.
+   - Adapter lists include the chipset, bus/port location, and Windows interface name; driver details and advanced adapter settings stay hidden under an **Info ˅** toggle beneath each list so similar hardware stays easy to tell apart.
+   - **Feeding another router**: Connect your LAN Ethernet adapter to the downstream router's WAN port. Keep WAN and LAN on separate adapters. When **Stay awake while routing** is enabled, Connectite prevents the machine from sleeping—even when a laptop lid is closed.
    - **Local-only mode**: Without a WAN, connected devices can still communicate with this computer and one another on the private LAN.
 3. **Approve elevation & share**: Windows prompts for administrator approval when starting or stopping a share because Connectite configures IP addresses, firewall rules, NAT, and privileged DHCP/DNS/HTTP sockets.
 
@@ -34,7 +34,7 @@ Ethernet WAN shared over a Wi-Fi hotspot (adapter names shown are illustrative):
 
 ![Ethernet in, and a Wi-Fi broadcast out.](docs/images/ethernet-to-wifi.png)
 
-Wi-Fi WAN shared over an Ethernet adapter (wireless broadcast controls stay hidden when Ethernet is selected as the LAN):
+Wi-Fi WAN shared over an Ethernet adapter (note: **Broadcast network** settings stay directly visible in the main window regardless of LAN choice):
 
 ![Wi-Fi in, and Ethernet out.](docs/images/wifi-to-ethernet.png)
 
@@ -66,7 +66,7 @@ py -3 connectite.py --check-ui
 Launch **Connectite** from the Desktop or Start Menu shortcut, pick your WAN and LAN, and click **Start sharing**.
 
 ### Network, DNS & Wi-Fi Options
-Open **IP range and DNS** before starting a share to customize defaults (changes apply the next time a share starts; pinned devices also apply on the next start):
+Adjust **IP range and DNS** before starting a share to customize defaults (changes apply the next time a share starts; pinned devices also apply on the next start):
 
 - **IPv4 gateway**: `10.42.0.1/24`, `192.168.137.1/24`, `192.168.42.1/24`, `172.16.42.1/24`, `10.10.10.1/24`, or a custom subnet from `/16` to `/28`.
 - **IPv4 DHCP pool**: Standard range (e.g., `10.42.0.10–10.42.0.254` on `10.42.0.1/24`), entire subnet excluding the gateway, 20 addresses, or custom start/end bounds.
@@ -74,7 +74,7 @@ Open **IP range and DNS** before starting a share to customize defaults (changes
 - **IPv6 DHCP pool**: `::100–::1ff`, `::2–::ffff`, 20 addresses, or custom host bounds.
 - **Protocol toggles**: Disabling **IPv4 and DHCP** disables IPv4 gateway/pool/pin inputs; disabling **IPv6 and DHCP** disables IPv6 prefix/pool inputs. DNS remains configurable while either protocol is enabled.
 - **DNS**: Keep DNS on this computer (enables `connectite.lan` and pinned `.lan` names), or use Cloudflare, Google, Quad9, or up to four custom DNS servers.
-- **Wi-Fi hotspot**: Broadcast settings appear when a Wi-Fi adapter is selected as the LAN. Windows supports **WPA2 Personal** with an 8–63 character passphrase on **Automatic**, **2.4 GHz**, or **5 GHz** (Windows selects the channel). WPA3 Personal, Enhanced Open, and Open appear in the list for parity, but **Start sharing** fails explicitly rather than silently downgrading security.
+- **Wi-Fi hotspot**: Broadcast settings stay directly visible in the main window and apply when a Wi-Fi adapter is selected as the LAN. Windows supports **WPA2 Personal** with an 8–63 character passphrase on **Automatic**, **2.4 GHz**, or **5 GHz** (Windows selects the channel). WPA3 Personal, Enhanced Open, and Open appear in the list for parity, but **Start sharing** fails explicitly rather than silently downgrading security.
   - Connectite tries Windows Hosted Network first so your custom subnet and DHCP settings apply. If unavailable and a WAN is active, it falls back to Windows Mobile Hotspot (WPA2 only, `/24` subnet, Windows-managed DHCP). Local-only Wi-Fi shares do not use that fallback—use Ethernet for non-`/24` local-only shares.
   - If your Windows edition lacks `MSFT_NetNat` (`WinNAT`), Connectite falls back to Internet Connection Sharing (requires a `/24` subnet with Windows-managed DHCP).
   - If you select your current internet Ethernet adapter as the LAN, Connectite prompts for confirmation before taking it over.
@@ -84,7 +84,7 @@ Open **IP range and DNS** before starting a share to customize defaults (changes
 - **Update & Stop**: **Update** fetches the latest GitHub release and restarts Connectite while keeping an active share online. **Stop sharing** restores the LAN adapter to DHCP and leaves the window open (previously set static IPs are not restored). **Quit** stops sharing and exits.
 - **Stay awake while routing**: Prevents suspend and lid-close sleep for the duration of the share.
 - **Start sharing when I log in**: Available once you have started a share; resumes your saved configuration on login without opening the window (UAC confirmation is still required).
-- **Status page**: While sharing is running, LAN devices can open `http://connectite.lan/` (when DNS is set to *This computer*) or the gateway IP (such as `http://10.42.0.1/`) once they hold a lease. The page displays gateway details, battery status, WAN connection, and visible clients—never the Wi-Fi passphrase.
+- **Status page**: While sharing is running, LAN devices can open `http://connectite.lan:53902/` (when DNS is set to *This computer*) or the gateway IP (such as `http://10.42.0.1:53902/`, or the fallback port shown in the window if `53902` is in use) once they hold a lease. The page displays gateway details, battery status, WAN connection, and visible clients—never the Wi-Fi passphrase.
 
 ## Configuration & Uninstall
 

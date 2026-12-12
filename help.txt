@@ -25,7 +25,7 @@ Leave IPv4 and DHCP on. Connectite gives each device on the LAN an address. When
 
 Addresses and DNS
 
-Open IP range and DNS before you start.
+Adjust IP range and DNS before you start.
 
 IPv4 can be 10.42.0.1/24, 192.168.137.1/24, 192.168.42.1/24, 172.16.42.1/24, 10.10.10.1/24, or a custom address such as 10.42.0.1/24. The prefix can be from /16 to /28. The DHCP pool can be Standard, the whole network except the gateway, 20 addresses, or a first and last address you type. Standard on 10.42.0.1/24 is 10.42.0.10 through 10.42.0.254.
 
