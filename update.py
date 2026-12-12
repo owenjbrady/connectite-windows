@@ -152,9 +152,10 @@ def check_download(data, digest):
 
 
 def _install_dir():
-    from setup import install_dir
-
-    return install_dir()
+    # The installed folder does not include setup.py. Update has to know
+    # this path on its own, or the Update button crashes before it can speak.
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(local) / "Programs" / "Connectite"
 
 
 def _release_opener():
