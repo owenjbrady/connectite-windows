@@ -5,6 +5,7 @@ These tests do not change the network and do not start a share.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import ipaddress
 import struct
@@ -20,6 +21,7 @@ import ipv6core
 import landns
 import service
 import setup
+import update
 import winnet
 from netlogic import (
     CLOSE_STOPS_SHARE,
@@ -209,12 +211,19 @@ def test_dhcp_and_dns():
 def test_window_contract():
     assert CLOSE_STOPS_SHARE is False
     source = inspect.getsource(ShareWindow.on_close)
-    assert "destroy" in source
-    assert "withdraw" in source
+    assert "destroy" not in source
+    assert "_hide_to_tray" in source
     assert "stop_share" not in source
-    quit_source = inspect.getsource(ShareWindow._quit)
-    assert "destroy" in quit_source
-    assert "stop_share" not in quit_source
+    assert "force_stop" not in source
+    hidden = inspect.getsource(ShareWindow._hide_to_tray)
+    assert "withdraw" in hidden
+    assert "destroy" not in hidden
+    quit_source = inspect.getsource(ShareWindow._quit) + inspect.getsource(ShareWindow._quit_worker)
+    assert "force_stop" in quit_source
+    assert "destroy" in inspect.getsource(ShareWindow._quit_finish)
+    clicks = inspect.getsource(TrayIcon._note_click)
+    assert "NIN_SELECT" in clicks
+    assert "WM_CONTEXTMENU" in clicks
     assert "Shell_NotifyIconW" in inspect.getsource(TrayIcon)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "settings.json"
@@ -235,13 +244,16 @@ def test_tray_icon():
         assert icon.attach() is True
         icon.set_tip("Connectite is sharing")
         ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.NIN_SELECT)
-        action = icon.poll()
-        assert isinstance(action, tuple) and action[0] == "menu"
+        assert icon.poll() == "open"
+        ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.WM_LBUTTONUP)
+        assert icon.poll() == "open"
         ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.WM_CONTEXTMENU)
+        assert icon.poll()[0] == "menu"
+        ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.WM_RBUTTONUP)
         assert icon.poll()[0] == "menu"
         menu = inspect.getsource(ShareWindow._tray_menu)
         assert "Start" in menu and "Stop" in menu
-        assert "Help" in menu and "About" in menu and "Quit" in menu
+        assert "Help" in menu and "About" in menu and "Update" in menu and "Quit" in menu
     finally:
         icon.remove()
         root.destroy()
@@ -261,10 +273,17 @@ def test_protocol_fields_grey():
         stopped = window._tray_menu()
         assert str(stopped.entrycget("Start", "state")) == "normal"
         assert str(stopped.entrycget("Stop", "state")) == "disabled"
+        assert str(stopped.entrycget("Update", "state")) == "normal"
+        assert str(stopped.entrycget("Quit", "state")) == "normal"
         window.sharing = True
         running = window._tray_menu()
         assert str(running.entrycget("Start", "state")) == "disabled"
         assert str(running.entrycget("Stop", "state")) == "normal"
+        window._busy = True
+        busy = window._tray_menu()
+        assert str(busy.entrycget("Update", "state")) == "disabled"
+        assert str(busy.entrycget("Quit", "state")) == "normal"
+        window._busy = False
         window.sharing = False
         window.ipv4_on.set(True)
         window.ipv6_on.set(True)
@@ -340,6 +359,89 @@ AwaitAction $action
         fail(result)
 
 
+def test_update_release():
+    assert update.parse_version("v0.8.7") == (0, 8, 7)
+    assert update.version_is_newer("v0.8.8", "v0.8.7")
+    assert not update.version_is_newer("v0.8.7", "v0.8.7")
+    assert not update.version_is_newer("not-a-version", "v0.8.7")
+    good = "https://github.com/owenjbrady/connectite-windows/releases/download/v0.8.7/Connectite-Setup.exe"
+    assert update.release_url_allowed(good)
+    assert update.release_url_allowed(update.RELEASE_API)
+    assert not update.release_url_allowed(good.replace("https://", "http://"))
+    assert not update.release_url_allowed("https://evil.example/Connectite-Setup.exe")
+    assert not update.release_url_allowed(
+        "https://github.com/owenjbrady/connectite-windows/releases/download/v0.8.7/other.exe"
+    )
+    digest = "ab" * 32
+    payload = [
+        {
+            "draft": True,
+            "tag_name": "v9.0.0",
+            "assets": [
+                {
+                    "name": "Connectite-Setup.exe",
+                    "browser_download_url": good.replace("v0.8.7", "v9.0.0"),
+                    "digest": "sha256:" + digest,
+                }
+            ],
+        },
+        {
+            "draft": False,
+            "prerelease": True,
+            "tag_name": "v0.8.7",
+            "assets": [
+                {
+                    "name": "Connectite-Setup.exe",
+                    "browser_download_url": good,
+                    "digest": "sha256:" + digest,
+                }
+            ],
+        },
+        {
+            "draft": False,
+            "tag_name": "v0.8.6",
+            "assets": [
+                {
+                    "name": "Connectite-Setup.exe",
+                    "browser_download_url": good.replace("v0.8.7", "v0.8.6"),
+                    "digest": "sha256:" + ("cd" * 32),
+                }
+            ],
+        },
+    ]
+    version, url, found = update.choose_release(payload)
+    assert version == "v0.8.7"
+    assert url == good
+    assert found == digest
+    body = b"MZ" + (b"x" * 80)
+    update.check_download(body, hashlib.sha256(body).hexdigest())
+    try:
+        update.check_download(body, digest)
+    except update.UpdateError:
+        pass
+    else:
+        fail("a mismatched download was accepted")
+    try:
+        update.check_download(b"!<arch>\n" + (b"x" * 80), digest)
+    except update.UpdateError:
+        pass
+    else:
+        fail("a package was accepted as a setup program")
+    assert update.install_mode(ROOT) == "source"
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder) / "Connectite"
+        app.mkdir()
+        other = Path(folder) / "source"
+        other.mkdir()
+        assert update.install_mode(app, installed=app) == "installed"
+        assert update.install_mode(other, installed=app) == "source"
+    halt = inspect.getsource(service.halt_engine)
+    assert "--engine" in halt
+    assert "connectite.py" in halt
+    assert "restore_saved" in halt
+    assert "force_stop" in inspect.getsource(ShareWindow._quit_worker)
+
+
 def test_installer_contract():
     root = Path(__file__).resolve().parents[1]
     for name in setup.FILES:
@@ -375,6 +477,7 @@ def main():
     test_tray_icon()
     test_protocol_fields_grey()
     test_winrt_await()
+    test_update_release()
     test_installer_contract()
     print("ok")
 
