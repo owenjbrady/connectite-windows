@@ -50,7 +50,7 @@ from netlogic import (
     wan_iface,
 )
 import window as window_module
-from window import APP_VERSION, ShareWindow, TrayIcon
+from window import APP_VERSION, ShareWindow, TrayIcon, minimized_state, portrait_span
 
 
 def fail(message):
@@ -207,6 +207,335 @@ def test_dhcp_and_dns():
     empty = landns.local_reply(dns_query("connectite.lan", 16), records)
     assert empty is not None and struct.unpack_from("!H", empty, 2)[0] & 0x000F == 0
     assert landns.local_reply(dns_query("example.com"), records) is None
+
+
+def test_portrait_and_start_button():
+    from tkinter import Tk
+
+    wide, tall = portrait_span(1920, 1080)
+    assert tall > wide > 560
+    assert tall > 760
+    assert wide <= 1920 - 16 and tall <= 1080 - 16
+    small_w, small_h = portrait_span(800, 600)
+    assert small_h > small_w
+    assert small_w <= 800 - 16 and small_h <= 600 - 16
+    ultra_w, ultra_h = portrait_span(3440, 1440)
+    assert ultra_h > ultra_w
+    assert ultra_w <= int(ultra_h * 0.72)
+    assert portrait_span(0, 0) == (560, 760)
+    root = Tk()
+    root.withdraw()
+    try:
+        window = ShareWindow(root)
+        children = list(root.winfo_children())
+        assert children.index(window.button) < children.index(window.canvas.master)
+        assert window.button.master is root
+        assert window.status.master is root
+        window._apply_status(
+            {
+                "sharing": True,
+                "kind": "wifi",
+                "ssid": "Connectite",
+                "lines": ["Gateway   10.42.0.1/24"],
+                "clients": [],
+            }
+        )
+        assert window.subtitle.get().startswith("Sharing")
+        text = str(window.status.cget("text"))
+        assert "Sharing over Connectite" in text
+        assert "No devices yet." in text
+        assert "10.42.0.1/24" in text
+        assert window.button.cget("text") == "Stop sharing"
+    finally:
+        root.destroy()
+
+
+def test_minimize_hides_and_errors_clear():
+    import time
+    from tkinter import Tk
+
+    assert minimized_state("iconic", 1) is True
+    assert minimized_state("normal", 2) is True
+    assert minimized_state("normal", 6) is True
+    assert minimized_state("withdrawn", 1) is False
+    assert minimized_state("normal", 1) is False
+    assert minimized_state("normal", None) is False
+    import window as window_module
+
+    original = window_module.snapshot
+    window_module.snapshot = lambda: {"default_index": 0, "adapters": []}
+    root = Tk()
+    root.withdraw()
+    try:
+        win = ShareWindow(root)
+        root.geometry("420x280+40+40")
+        win.attach_tray()
+        if not (win.tray and win.tray.ready):
+            fail("the tray did not attach")
+        root.deiconify()
+        root.update()
+        root.iconify()
+        deadline = time.time() + 2
+        while time.time() < deadline and str(root.state()) != "withdrawn":
+            root.update()
+            time.sleep(0.05)
+        if str(root.state()) != "withdrawn":
+            fail("minimize left the window on the taskbar")
+        import ctypes
+        from ctypes import wintypes
+
+        user = ctypes.windll.user32
+        user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user.GetAncestor.restype = wintypes.HWND
+        user.IsIconic.argtypes = [wintypes.HWND]
+        user.IsIconic.restype = wintypes.BOOL
+        user.IsWindowVisible.argtypes = [wintypes.HWND]
+        user.IsWindowVisible.restype = wintypes.BOOL
+        outer = user.GetAncestor(root.winfo_id(), 2)
+        if not outer or user.IsIconic(outer) or user.IsWindowVisible(outer):
+            fail("minimize left the taskbar button")
+        win._show_error("The old error")
+        win._busy = False
+        win._apply_status({"sharing": False, "ready": True, "phase": "Stopped", "error": ""})
+        if str(win.message.cget("text")) != "":
+            fail("a finished stop left the error on screen")
+        win._show_error("The old error")
+        win._apply_status(
+            {
+                "sharing": True,
+                "kind": "wifi",
+                "ssid": "Connectite",
+                "lines": [],
+                "clients": [],
+                "error": "",
+            }
+        )
+        if str(win.message.cget("text")) != "":
+            fail("a running share left the error on screen")
+        if win.button.cget("text") != "Stop sharing":
+            fail("the button did not switch to stop")
+    finally:
+        window_module.snapshot = original
+        root.destroy()
+
+
+def test_start_ignores_the_old_stopped_file():
+    import json
+
+    folder = Path(tempfile.mkdtemp())
+    status_path = folder / "status.json"
+    stale = {"ready": True, "sharing": False, "error": "", "phase": "Stopped", "pid": ""}
+    status_path.write_text(json.dumps(stale), encoding="utf-8")
+    previous = status_path.read_bytes()
+    saved = (service.data_dir, service.engine_listening, service.launch_detached)
+    service.data_dir = lambda: folder
+    service.engine_listening = lambda: False
+
+    def launch(_extra):
+        fresh = {"ready": True, "sharing": True, "error": "", "phase": "Sharing", "pid": 9}
+        status_path.write_text(json.dumps(fresh), encoding="utf-8")
+
+    service.launch_detached = launch
+    try:
+        try:
+            service.wait_for_status(timeout=0.6, previous=previous)
+            fail("a stopped status was treated as started")
+        except ShareError:
+            pass
+        result = service.start_sharing(default_settings(), folder / "settings.json")
+        if not result.get("sharing"):
+            fail("start did not wait for the new status")
+        failed = {
+            "ready": True,
+            "sharing": False,
+            "error": "The adapter is off.",
+            "phase": "Error",
+            "pid": 9,
+        }
+        status_path.write_text(json.dumps(failed), encoding="utf-8")
+        try:
+            service.wait_for_status(timeout=1, previous=previous)
+            fail("the new error was ignored")
+        except ShareError as exc:
+            if "adapter" not in str(exc):
+                fail("the new error was replaced")
+    finally:
+        service.data_dir, service.engine_listening, service.launch_detached = saved
+
+
+def test_stop_and_start_wait():
+    seen = {}
+    saved = (service.engine_listening, service.send_command, service.launch_detached)
+    service.engine_listening = lambda: True
+    service.launch_detached = lambda _extra: fail("start launched a second engine")
+
+    def fake(command, timeout=15, **_extra):
+        seen[command] = timeout
+        return {"sharing": False, "ready": True, "phase": "Stopped", "error": ""}
+
+    service.send_command = fake
+    try:
+        service.stop_sharing()
+        folder = Path(tempfile.mkdtemp())
+        service.start_sharing(default_settings(), folder / "settings.json")
+    finally:
+        service.engine_listening, service.send_command, service.launch_detached = saved
+    if seen.get("stop", 0) < 90 or seen.get("start", 0) < 90:
+        fail("stop or start gave up while Windows was still working")
+
+
+def test_adapter_hardware():
+    atheros = {
+        "kind": "wifi",
+        "index": 2,
+        "name": "Wi-Fi",
+        "description": "Atheros AR9271 Wireless Network Adapter",
+        "mac": "00-11-22-1C-5B-12",
+        "location": "Port_#0005.Hub_#0002",
+        "bus_reported": "USB2.0 WLAN",
+        "pnp": r"USB\VID_0CF3&PID_9271\12345",
+        "driver_file": "athurx.sys",
+        "driver_version": "2.0.0.32",
+        "driver_date": "2010-01-04",
+        "maker": "Atheros Communications Inc.",
+        "speed": "0 bps",
+        "status": "Disconnected",
+        "radios": "802.11b 802.11g 802.11n",
+        "advanced": [
+            {"name": "Receive Buffers", "value": "256"},
+            {"name": "Transmit Buffers", "value": "256"},
+            {"name": "Network Address", "value": ""},
+            {"name": "Scan Valid Interval", "value": "60"},
+            {"name": "802.11b Preamble", "value": "Long and Short"},
+        ],
+    }
+    assert winnet.chip_name(atheros) == "Atheros AR9271"
+    assert winnet.bus_text(atheros) == "USB port 5, hub 2"
+    hotspot = winnet.adapter_menu(atheros, "lan")
+    assert hotspot.startswith("Wi-Fi hotspot · Atheros AR9271 · USB port 5, hub 2")
+    assert "Wi-Fi" in hotspot.split(" · ")
+    assert hotspot.endswith("1c:5b:12")
+    wan = winnet.adapter_menu(dict(atheros, ssid="Home"), "wan")
+    assert wan.startswith("Wi-Fi · Home · Atheros AR9271")
+    detail = winnet.adapter_detail(atheros)
+    assert "Atheros AR9271 Wireless Network Adapter" in detail
+    assert "USB2.0 WLAN" in detail
+    assert "USB 0CF3:9271" in detail
+    assert "Windows name Wi-Fi" in detail
+    assert "athurx.sys" in detail and "2.0.0.32" in detail and "2010-01-04" in detail
+    assert "Receive Buffers: 256" in detail
+    assert "Scan Valid Interval: 60" in detail
+    assert "802.11b Preamble: Long and Short" in detail
+    assert "Network Address" not in detail
+    assert "0 bps" not in detail
+    assert "802.11n" in detail
+    twin = dict(atheros, name="Wi-Fi 2", mac="00:11:22:aa:bb:cc", location="Port_#0003.Hub_#0001")
+    other = winnet.adapter_menu(twin, "lan")
+    assert other != hotspot
+    assert "USB port 3, hub 1" in other
+    assert "Wi-Fi 2" in other
+    assert "aa:bb:cc" in other
+    intel = {
+        "kind": "ethernet",
+        "index": 4,
+        "name": "Ethernet 2",
+        "description": "Intel(R) Ethernet Connection (2) I219-V",
+        "mac": "AA:BB:CC:D7:F7:39",
+        "bus": 0,
+        "device": 31,
+        "function": 6,
+        "location": "PCI bus 0, device 31, function 6",
+        "bus_reported": "Ethernet Controller",
+        "pnp": r"PCI\VEN_8086&DEV_15B8&SUBSYS_86721043&REV_00\3&11583659&0&FE",
+        "driver_file": "e1d65x64.sys",
+        "driver_version": "12.15.23.8",
+        "driver_date": "2016-10-05",
+        "maker": "Intel",
+        "speed": "1 Gbps",
+        "status": "Up",
+        "advanced": [
+            {"Name": "Flow Control", "Value": "Rx & Tx Enabled"},
+            {"Name": "Jumbo Packet", "Value": "Disabled"},
+            {"Name": "Locally Administered Address", "Value": ""},
+            {"Name": "Speed & Duplex", "Value": "Auto Negotiation"},
+        ],
+    }
+    assert winnet.chip_name(intel) == "Intel I219-V"
+    assert winnet.bus_text(intel) == "PCI 0:31.6"
+    label = winnet.adapter_menu(intel, "wan")
+    assert label.startswith("Ethernet · Intel I219-V · PCI 0:31.6 · Ethernet 2 · d7:f7:39")
+    wired = winnet.adapter_detail(intel)
+    assert "e1d65x64.sys" in wired
+    assert "PCI 8086:15B8" in wired
+    assert "Ethernet Controller" not in wired
+    assert "Flow Control: Rx & Tx Enabled" in wired
+    assert "Jumbo Packet: Disabled" in wired
+    assert "Speed & Duplex: Auto Negotiation" in wired
+    assert "Locally Administered Address" not in wired
+    assert "1 Gbps" in wired
+    plain = {"kind": "ethernet", "name": "Office"}
+    assert winnet.chip_name(plain) == "Office"
+    assert winnet.adapter_menu(plain, "wan") == "Ethernet · Office"
+    assert winnet.adapter_menu(plain, "lan") == "Ethernet · Office"
+    assert winnet.adapter_menu({"kind": "wifi", "name": "Wireless", "ssid": "Home"}, "lan") == "Wi-Fi hotspot · Wireless"
+    assert winnet.chip_name({"description": "Realtek PCIe GbE Family Controller", "name": "Ethernet"}) == "Realtek PCIe GbE"
+    assert winnet.chip_name({"description": "ASIX AX88179 USB 3.0 to Gigabit Ethernet Adapter", "name": "Ethernet 3"}) == "ASIX AX88179"
+    assert winnet.bus_text({"location": "PCI bus 2, device 0, function 0"}) == "PCI 2:0.0"
+    snap = {"hidden": [intel], "routes": []}
+    text = winnet.wan_text(snap, 4)
+    assert "Intel I219-V" in text
+    assert "PCI 0:31.6" in text
+    assert "Ethernet 2" not in text
+    started = inspect.getsource(service.Share.start)
+    assert started.index("self.lan_chip = chip_name(adapter)") < started.index("_bring_up_wifi")
+    share = service.Share()
+    share.plan = {}
+    share.mode = "wifi"
+    share.lan_chip = "Atheros AR9271"
+    share.lan_bus = "USB port 5, hub 2"
+    share.lan_name = "Local Area Connection* 9"
+    found = share.lines()
+    assert "LAN       Wi-Fi hotspot · Atheros AR9271 · USB port 5, hub 2" in found
+    assert "Local Area Connection* 9" not in "\n".join(found)
+    guide = (ROOT / "help.txt").read_text(encoding="utf-8")
+    assert "advanced settings" in guide
+    from tkinter import Tk
+
+    root = Tk()
+    root.withdraw()
+    try:
+        window = ShareWindow(root)
+        window._apply_adapters(
+            {
+                "default_index": 4,
+                "adapters": [intel, atheros],
+            }
+        )
+        assert "wifi:2" in window.target_ids
+        assert "ethernet:4" in window.source_ids
+        assert any(str(value).startswith("Wi-Fi hotspot · Atheros AR9271") for value in window.target.cget("values"))
+        assert any("Intel I219-V" in str(value) for value in window.source.cget("values"))
+        window.target.current(window.target_ids.index("wifi:2"))
+        window.source.current(window.source_ids.index("ethernet:4"))
+        window._sync()
+        assert "Receive Buffers: 256" in str(window.target_detail.cget("text"))
+        assert "athurx.sys" in str(window.target_detail.cget("text"))
+        assert "USB port 5, hub 2" in str(window.target_detail.cget("text"))
+        assert "Flow Control: Rx & Tx Enabled" in str(window.source_detail.cget("text"))
+        assert "e1d65x64.sys" in str(window.source_detail.cget("text"))
+        window._apply_adapters(
+            {
+                "default_index": 1,
+                "adapters": [
+                    {"kind": "ethernet", "index": 1, "name": "Office", "ssid": "", "ipv4": ""},
+                    {"kind": "wifi", "index": 2, "name": "Wireless", "ssid": "Home", "ipv4": ""},
+                ],
+            }
+        )
+        assert "Ethernet · Office" in list(window.source.cget("values"))
+        assert "Wi-Fi hotspot · Wireless" in list(window.target.cget("values"))
+    finally:
+        root.destroy()
 
 
 def test_window_contract():
@@ -653,11 +982,71 @@ def test_update_dialog():
         root.destroy()
 
 
+def test_nat_fallback():
+    import subprocess
+    import winnet
+
+    assert winnet.nat_class_missing("New-NetNat : Invalid class\nHRESULT 0x80041010,New-NetNat")
+    assert winnet.nat_class_missing("Provider load failure")
+    assert not winnet.nat_class_missing("That prefix overlaps an existing NAT.")
+    assert winnet.ics_prefix_error("10.42.0.1/24") == ""
+    assert "/24" in winnet.ics_prefix_error("10.42.0.1/16")
+    script = winnet.connection_sharing_script(4, 12, "start")
+    assert "HNetCfg.HNetShare" in script
+    assert "EnableSharing($want)" in script
+    assert "$wanIndex = 4" in script
+    assert "$lanIndex = 12" in script
+    assert "New-NetNat" not in script
+    stopped = winnet.connection_sharing_script(4, 12, "stop")
+    assert "DisableSharing" in stopped
+    assert "New-NetNat" not in stopped
+    try:
+        winnet.connection_sharing_script("4;whoami", 12, "start")
+    except ShareError:
+        pass
+    else:
+        fail("a bad adapter index was accepted")
+    engage = inspect.getsource(service.Share._engage_nat)
+    assert 'dhcp_owner = "windows"' in engage
+    assert "ics_wan_index" in engage
+    assert "ics_wan_index" in inspect.getsource(winnet.restore_saved)
+    started = inspect.getsource(service.Share.start)
+    assert "address_ready(self.lan_index, self.gateway)" in started
+    dns = inspect.getsource(service.Share._open_dns)
+    assert 'dhcp_owner != "windows"' in dns
+    for body in (script, stopped):
+        path = Path(tempfile.mktemp(suffix=".ps1"))
+        path.write_text(body, encoding="utf-8")
+        try:
+            done = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('%s', [ref]$null, [ref]$e); if ($e) { $e | Out-String; exit 1 }"
+                    % str(path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        finally:
+            path.unlink(missing_ok=True)
+        if done.returncode != 0:
+            fail(done.stdout or done.stderr or "the sharing script did not parse")
+
+
 def main():
     test_addresses()
     test_ipv6_choices()
     test_pins_and_wifi()
     test_dhcp_and_dns()
+    test_portrait_and_start_button()
+    test_minimize_hides_and_errors_clear()
+    test_start_ignores_the_old_stopped_file()
+    test_stop_and_start_wait()
+    test_adapter_hardware()
     test_window_contract()
     test_tray_icon()
     test_protocol_fields_grey()
@@ -667,6 +1056,7 @@ def main():
     test_installer_contract()
     test_wheel_scrolls_the_window()
     test_update_dialog()
+    test_nat_fallback()
     print("ok")
 
 
