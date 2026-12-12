@@ -37,3 +37,4 @@ def page(gateway, battery, wan, devices, port=53902):
         "\r\n"
     ).encode("ascii")
     return header + payload
+
