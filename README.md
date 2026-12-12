@@ -135,3 +135,4 @@ Remove Connectite from Settings, under Apps. That takes off the shortcuts and th
 
 **Stop sharing didn't put the cable back on the house network.** Press Stop sharing again, or run `py -3 connectite.py --restore` and approve the prompt. Connectite always puts that adapter back on DHCP.
 
+
