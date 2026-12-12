@@ -137,3 +137,4 @@ def forward_query(data):
     if not decoded:
         return None
     return data
+
