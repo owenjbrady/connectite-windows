@@ -1977,11 +1977,11 @@ try {
         run_ps(connection_sharing_script(wan_index, lan_index, "stop"), timeout=90, sta=True)
 
 
-def allow_lan(name, http_port=8080):
+def allow_lan(name, http_port=53902):
     alias = _alias(name)
-    port = int(http_port or 8080)
+    port = int(http_port or 53902)
     if port < 1 or port > 65535:
-        port = 8080
+        port = 53902
     run_ps(
         f"""
 Get-NetFirewallRule -Group Connectite -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue

@@ -1,5 +1,5 @@
 Connectite for Windows
-v0.8.19 beta
+v0.8.20 beta
 Easy software router
 By Owen Brady
 
@@ -53,7 +53,7 @@ Stop sharing turns the LAN adapter back into a DHCP client. It does not put back
 
 Status page
 
-While sharing is running, a device on the LAN can open a status page in its browser. The address is http://connectite.lan:8080/ when DNS is This computer. The same page is also at the LAN gateway, such as http://10.42.0.1:8080/ when that is the address you chose (Connectite shows the exact port if 8080 is busy).
+While sharing is running, a device on the LAN can open a status page in its browser. The address is http://connectite.lan:53902/ when DNS is This computer. The same page is also at the LAN gateway, such as http://10.42.0.1:53902/ when that is the address you chose (Connectite shows the exact port if 53902 is busy).
 
 The page is separate from the Connectite window. It shows the gateway address, the battery, the WAN connection, and the devices Connectite can see. It does not show the Wi-Fi password.
 

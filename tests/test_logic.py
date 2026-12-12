@@ -1240,7 +1240,7 @@ def test_security_and_protocol_hardening():
         winnet.snapshot = real_snap
         winnet.time.sleep = real_sleep
 
-    # 9. Status HTTP uses 8080/fallback (never stalls on port 80), caches DNS answers,
+    # 9. Status HTTP uses 53902/fallback (never stalls on port 80/8080), caches DNS answers,
     #    and multicore RSS/RSC tuning scripts parse cleanly and restore on stop.
     import subprocess
 
@@ -1249,18 +1249,17 @@ def test_security_and_protocol_hardening():
     page_share.records = records
     blocker = socket.socket()
     try:
-        blocker.bind(("127.0.0.1", 8080))
+        blocker.bind(("127.0.0.1", 53902))
         blocker.listen(1)
         page_share._open_http()
         assert page_share.http_sockets
-        assert page_share.http_port != 80
-        assert page_share.http_port != 8080
+        assert page_share.http_port not in {80, 8080, 53902}
         assert page_share.page_error == ""
         assert any(f":{page_share.http_port}/" in line for line in page_share.lines())
     except OSError:
         page_share._open_http()
         assert page_share.http_sockets
-        assert page_share.http_port != 80
+        assert page_share.http_port not in {80, 8080}
     finally:
         blocker.close()
         page_share._close_sockets()

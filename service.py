@@ -79,7 +79,7 @@ from winnet import (
 )
 
 CONTROL_PORT = 47631
-STATUS_HTTP_PORTS = (8080, 8081, 8888, 8765, 80, 0)
+STATUS_HTTP_PORTS = (53902, 53903, 53904, 0)
 DNS_CACHE_TTL = 30.0
 DNS_CACHE_MAX = 1024
 _MUTEX = None
@@ -486,7 +486,7 @@ class Share:
         self.awake = StayAwake()
         self.sockets = []
         self.http_sockets = []
-        self.http_port = 8080
+        self.http_port = 53902
         self.http_pool = None
         self.dhcp = None
         self.v6 = None
@@ -1534,7 +1534,7 @@ class Share:
         if self.stay and self.awake.active:
             parts.append("awake")
         if self.http_sockets:
-            suffix = "" if int(self.http_port or 8080) == 80 else f":{int(self.http_port)}"
+            suffix = "" if int(self.http_port or 53902) == 80 else f":{int(self.http_port)}"
             if self.dhcp_owner == "windows" and self.gateway:
                 parts.append(f"status page http://{self.gateway}{suffix}/")
             else:

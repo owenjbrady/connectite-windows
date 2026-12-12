@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 
 
-def page(gateway, battery, wan, devices, port=8080):
+def page(gateway, battery, wan, devices, port=53902):
     gateway = html.escape(gateway or "")
     battery = html.escape(battery or "")
     wan = html.escape(wan or "No internet. This computer is the network.")
@@ -17,7 +17,7 @@ def page(gateway, battery, wan, devices, port=8080):
         clients = html.escape("\n".join(lines))
     else:
         clients = "No devices yet."
-    port_suffix = "" if int(port or 8080) == 80 else f":{int(port)}"
+    port_suffix = "" if int(port or 53902) == 80 else f":{int(port)}"
     body = (
         "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Connectite</title></head><body>"
         "<h1>Connectite</h1>"
