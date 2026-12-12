@@ -66,4 +66,3 @@ jobs:
             $flags += "--prerelease"
           }
           gh release create $tag dist/Connectite-Setup.exe -R $env:GITHUB_REPOSITORY @flags
-
