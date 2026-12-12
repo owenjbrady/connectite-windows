@@ -49,6 +49,8 @@ from winnet import (
     allow_lan,
     bind_udp,
     enable_forwarding,
+    bus_text,
+    chip_name,
     find_adapter,
     hosted_supported,
     ipv6_routes,
@@ -187,10 +189,10 @@ def ctypes_shell():
     return shell
 
 
-def send_command(command, **extra):
+def send_command(command, timeout=15, **extra):
     token = ensure_token()
     payload = {"token": token, "command": command, **extra}
-    sock = socket.create_connection(("127.0.0.1", CONTROL_PORT), timeout=15)
+    sock = socket.create_connection(("127.0.0.1", CONTROL_PORT), timeout=timeout)
     try:
         sock.sendall(json.dumps(payload).encode("utf-8"))
         sock.shutdown(socket.SHUT_WR)
@@ -211,10 +213,31 @@ def send_command(command, **extra):
     return reply.get("status") or {}
 
 
-def wait_for_status(timeout=90):
+def _status_bytes():
+    try:
+        return (data_dir() / "status.json").read_bytes()
+    except OSError:
+        return b""
+
+
+def wait_for_status(timeout=90, previous=None):
+    """Wait until this attempt publishes a status.
+
+    The previous share leaves a stopped file with ready set. That file is not
+    this attempt, so a start that has not written yet keeps waiting.
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
-        status = read_status()
+        raw = _status_bytes()
+        if previous is not None and raw == previous:
+            time.sleep(0.4)
+            continue
+        status = None
+        if raw:
+            try:
+                status = json.loads(raw.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError):
+                status = None
         if status and (status.get("sharing") or status.get("error") or status.get("phase") not in {None, "", "Starting"}):
             if status.get("error") and not status.get("sharing"):
                 raise ShareError(status["error"])
@@ -227,14 +250,15 @@ def wait_for_status(timeout=90):
 def start_sharing(settings, path=None):
     save_settings(settings, path)
     if engine_listening():
-        return send_command("start")
+        return send_command("start", timeout=90)
+    previous = _status_bytes()
     launch_detached(["--engine"])
-    return wait_for_status()
+    return wait_for_status(previous=previous)
 
 
 def stop_sharing():
     if engine_listening():
-        return send_command("stop")
+        return send_command("stop", timeout=90)
     state = load_saved_state()
     if not state or not state.get("active"):
         return read_status() or {}
@@ -432,6 +456,8 @@ class Share:
         self.ra_sock = None
         self.lan_index = 0
         self.lan_name = ""
+        self.lan_chip = ""
+        self.lan_bus = ""
         self.lan_mac = "02:00:00:00:00:01"
         self.radio_index = 0
         self.wan_index = 0
@@ -503,6 +529,10 @@ class Share:
             "pd_routes": [],
         }
         try:
+            # The physical adapter the user picked. A hosted-network share
+            # later swaps lan_name for the virtual adapter Windows creates.
+            self.lan_chip = chip_name(adapter)
+            self.lan_bus = bus_text(adapter)
             if mode == "wifi":
                 adapter = self._bring_up_wifi(snap, adapter)
             else:
@@ -515,6 +545,11 @@ class Share:
                 self._configure_lan(plan)
             self._remember_wan(plan)
             self._forward_and_nat(plan)
+            if self.dhcp_owner == "windows" and self.gateway and plan.get("ipv4"):
+                # Internet Connection Sharing applies the LAN address after NAT
+                # starts. Binding before that address exists fails with 10049.
+                if not address_ready(self.lan_index, self.gateway):
+                    raise ShareError("Windows started sharing, but the LAN address did not appear.")
             self._stay(self.stay)
             self._open_sockets(plan)
             self.running = True
@@ -704,9 +739,7 @@ class Share:
                         {"index": index, "family": 4, "previous": previous}
                     )
                     self._commit()
-                start_nat(plan["address"])
-                self.state["nat"] = True
-                self._commit()
+                self._engage_nat(plan)
             return
         families = []
         if plan.get("ipv4") and self.wan_index:
@@ -722,9 +755,23 @@ class Share:
                 self.state["forwarding"].append({"index": index, "family": family, "previous": previous})
                 self._commit()
         if plan.get("ipv4") and self.wan_index:
-            start_nat(plan["address"])
-            self.state["nat"] = True
-            self._commit()
+            self._engage_nat(plan)
+
+    def _engage_nat(self, plan):
+        kind, previous = start_nat(
+            plan["address"],
+            self.wan_index,
+            self.lan_index,
+            scope_ready=bool(self.state.get("scope_before")),
+        )
+        self.state["nat"] = kind
+        if kind == "ics":
+            self.state["ics_wan_index"] = int(self.wan_index)
+            self.state["ics_lan_index"] = int(self.lan_index)
+            self.dhcp_owner = "windows"
+            if previous:
+                self.state["scope_before"] = previous
+        self._commit()
 
     def _open_sockets(self, plan):
         try:
@@ -778,7 +825,9 @@ class Share:
         if self.gateway:
             sock = self._optional_udp(self.gateway, 53)
             if sock is None:
-                self.page_error = self.page_error or "DNS could not use port 53."
+                # Windows keeps port 53 when it owns DHCP. The log is enough.
+                if self.dhcp_owner != "windows":
+                    self.page_error = self.page_error or "DNS could not use port 53."
             else:
                 self.dns_sock = sock
         if not self.records:
@@ -1208,16 +1257,33 @@ class Share:
             )
         return found
 
+    def _lan_line(self):
+        chip = (self.lan_chip or self.lan_name or "").strip()
+        if not chip:
+            return ""
+        head = "Wi-Fi hotspot" if self.mode == "wifi" else "Ethernet"
+        text = f"LAN       {head} · {chip}"
+        bus = (self.lan_bus or "").strip()
+        if bus and bus not in text:
+            text = f"{text} · {bus}"
+        return text
+
     def lines(self):
         lines = []
         if self.wan_index:
             lines.append(f"WAN       {self.wan_label}")
         else:
             lines.append("WAN       local network only")
+        lan_line = self._lan_line()
+        if lan_line:
+            lines.append(lan_line)
         if self.plan.get("ipv4"):
             lines.append(f"Gateway   {self.plan.get('address') or self.gateway}")
             if self.dhcp_owner == "windows":
-                lines.append("DHCP      Windows is handing out addresses for this hotspot.")
+                if self.mode == "wifi":
+                    lines.append("DHCP      Windows is handing out addresses for this hotspot.")
+                else:
+                    lines.append("DHCP      Windows is handing out addresses on this network.")
             elif self.plan.get("dhcp_start"):
                 lines.append(f"DHCP      {self.plan['dhcp_start']} – {self.plan['dhcp_end']}")
         lines.append(f"DNS       {format_dns_choice(self.dns_v4, self.dns_v6)}")
