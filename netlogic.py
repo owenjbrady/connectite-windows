@@ -645,4 +645,3 @@ def format_rate(bps):
             return f"{rate:.1f} {unit}"
         rate /= 1000.0
     return "0 bps"
-
