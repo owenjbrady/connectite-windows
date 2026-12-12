@@ -1713,3 +1713,4 @@ def main():
     window = ShareWindow(root)
     window.attach_tray()
     root.mainloop()
+
