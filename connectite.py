@@ -16,7 +16,7 @@ from netlogic import ShareError, load_settings
 from service import engine_main, halt_engine, launch_detached, read_status, start_sharing, stop_sharing
 from winnet import is_admin, restore_saved, snapshot
 
-APP_VERSION = "v0.8.8"
+APP_VERSION = "v0.8.9"
 
 
 def cmd_check():
@@ -27,7 +27,13 @@ def cmd_check():
     print(f"Default route adapter {snap.get('default_index') or 'none'}")
     for item in snap.get("adapters") or []:
         address = f" {item['ipv4']}" if item.get("ipv4") else ""
-        print(f"{item['kind']}: {item['name']}{address} ({item['status']})")
+        if item.get("phone"):
+            kind = "Android phone"
+            if item.get("phone_name"):
+                kind = f"{kind} ({item['phone_name']})"
+        else:
+            kind = item["kind"]
+        print(f"{kind}: {item['name']}{address} ({item['status']})")
     if not snap.get("adapters"):
         print("No Ethernet or Wi-Fi adapters were found.")
     return 0
