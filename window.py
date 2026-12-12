@@ -1,7 +1,8 @@
 """The Connectite window.
 
-Closing the window saves the choices, hides Connectite in the notification
-area, and leaves a running share alone.
+Closing or minimizing the window saves the choices and hides Connectite in
+the notification area. A running share stays up. Quit stops that share and
+closes Connectite. Update downloads the latest release from GitHub.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from tkinter import BooleanVar, Canvas, Menu, StringVar, Text, Tk, Toplevel, ttk
 from tkinter import messagebox
 
 import service
+import update
 from netlogic import (
     ADDRESS_PRESETS,
     BAND_24,
@@ -33,7 +35,7 @@ from netlogic import (
 from winnet import snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8.7"
+APP_VERSION = "v0.8.8"
 APP_AUTHOR = "Owen Brady"
 _SHOW_MESSAGE_NAME = "Connectite.Show"
 
@@ -104,7 +106,7 @@ def _as_int(value):
 
 
 class TrayIcon:
-    """Notification-area icon. Quit removes it and does not stop a share."""
+    """Notification-area icon. Left click opens the window. Right click opens the menu."""
 
     WM_NULL = 0
     WM_CONTEXTMENU = 0x007B
@@ -270,18 +272,17 @@ class TrayIcon:
         return ctypes.windll.user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
     def _note_click(self, event):
-        if event == self.WM_LBUTTONDBLCLK:
-            self._pending = "open"
-            return
-        if event not in (
+        # Left click, including the notification chevron's NIN_SELECT, opens the window.
+        if event in (
             self.WM_LBUTTONDOWN,
             self.WM_LBUTTONUP,
-            self.WM_RBUTTONDOWN,
-            self.WM_RBUTTONUP,
-            self.WM_CONTEXTMENU,
+            self.WM_LBUTTONDBLCLK,
             self.NIN_SELECT,
             self.NIN_KEYSELECT,
         ):
+            self._pending = "open"
+            return
+        if event not in (self.WM_RBUTTONDOWN, self.WM_RBUTTONUP, self.WM_CONTEXTMENU):
             return
         point = wintypes.POINT()
         ctypes.windll.user32.GetCursorPos(ctypes.byref(point))
@@ -374,11 +375,16 @@ class ShareWindow:
         self.target_ids = []
         self.channel_ids = ["0"]
         self.tray = None
+        self.update_button = None
+        self._quitting = False
+        self._hiding = False
+        self._updating = False
         self.root.title(APP_NAME)
         self._use_icon()
         self.root.geometry("560x760")
         self.root.minsize(480, 520)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.root.bind("<Unmap>", self._on_unmap)
         self.subtitle = StringVar(value="Not sharing")
         self._build()
         self._load_form()
@@ -386,15 +392,40 @@ class ShareWindow:
         self.root.after(200, self._schedule)
 
     def on_close(self):
-        try:
-            self._remember()
-        except (OSError, ShareError):
-            pass
-        if self.tray and self.tray.ready:
-            self.root.withdraw()
+        self._hide_to_tray()
+
+    def _on_unmap(self, event):
+        if getattr(event, "widget", None) is not self.root:
             return
-        self.root.unbind_all("<MouseWheel>")
-        self.root.destroy()
+        if self._quitting or self._hiding or self._updating:
+            return
+        self.root.after(50, self._hide_if_iconic)
+
+    def _hide_if_iconic(self):
+        if self._quitting or self._hiding or self._updating or not self._alive():
+            return
+        try:
+            iconic = str(self.root.state()) == "iconic"
+        except Exception:
+            return
+        if iconic:
+            self._hide_to_tray()
+
+    def _hide_to_tray(self):
+        if self._quitting or not self._alive():
+            return
+        self._hiding = True
+        try:
+            try:
+                self._remember()
+            except (OSError, ShareError):
+                pass
+            if not (self.tray and self.tray.ready):
+                self.attach_tray()
+            if self.tray and self.tray.ready:
+                self.root.withdraw()
+        finally:
+            self._hiding = False
 
     def _use_icon(self):
         path = Path(__file__).resolve().parent / "connectite.ico"
@@ -406,6 +437,8 @@ class ShareWindow:
             return
 
     def attach_tray(self):
+        if self.tray and self.tray.ready:
+            return
         self.tray = TrayIcon(self.root)
         if not self.tray.attach():
             self.tray = None
@@ -454,6 +487,11 @@ class ShareWindow:
         menu.add_command(label="Open", command=self._show_window)
         menu.add_command(label="Help", command=self._tray_help)
         menu.add_command(label="About", command=self._tray_about)
+        menu.add_command(
+            label="Update",
+            command=self._tray_update,
+            state="disabled" if self._busy else "normal",
+        )
         menu.add_separator()
         menu.add_command(label="Quit", command=self._quit)
         return menu
@@ -477,6 +515,10 @@ class ShareWindow:
         self._show_window()
         self._about()
 
+    def _tray_update(self):
+        self._show_window()
+        self._on_update()
+
     def _show_window(self):
         if not self._alive():
             return
@@ -492,11 +534,34 @@ class ShareWindow:
             pass
 
     def _quit(self):
+        if self._quitting:
+            return
+        self._quitting = True
+        self._busy = True
+        self._show_window()
+        self.button.configure(state="disabled")
+        if self.update_button is not None:
+            self.update_button.configure(state="disabled")
+        self.subtitle.set("Stopping…")
+        threading.Thread(target=self._quit_worker, daemon=True).start()
+
+    def _quit_worker(self):
+        try:
+            service.force_stop()
+        except Exception:
+            pass
+        if self._alive():
+            self.root.after(0, self._quit_finish)
+
+    def _quit_finish(self):
         try:
             self._remember()
         except (OSError, ShareError):
             pass
-        self.root.unbind_all("<MouseWheel>")
+        try:
+            self.root.unbind_all("<MouseWheel>")
+        except Exception:
+            pass
         self._drop_tray()
         self.root.destroy()
 
@@ -520,6 +585,8 @@ class ShareWindow:
         ttk.Label(bar, text=APP_NAME, font=("Segoe UI", 14, "bold")).pack(side="left")
         ttk.Button(bar, text="About", command=self._about).pack(side="right")
         ttk.Button(bar, text="Help", command=self._help).pack(side="right", padx=(0, 6))
+        self.update_button = ttk.Button(bar, text="Update", command=self._on_update)
+        self.update_button.pack(side="right", padx=(0, 6))
         ttk.Label(self.root, textvariable=self.subtitle).pack(anchor="w", padx=12)
 
         self.message = ttk.Label(self.root, wraplength=520, foreground="#9b1c1c")
@@ -936,6 +1003,8 @@ class ShareWindow:
         if self.sharing:
             self._busy = True
             self.button.configure(state="disabled")
+            if self.update_button is not None:
+                self.update_button.configure(state="disabled")
             self.subtitle.set("Stopping…")
             threading.Thread(target=self._stop_worker, daemon=True).start()
             return
@@ -948,6 +1017,8 @@ class ShareWindow:
             return
         self._busy = True
         self.button.configure(state="disabled")
+        if self.update_button is not None:
+            self.update_button.configure(state="disabled")
         self.subtitle.set("Starting…")
         threading.Thread(target=self._start_worker, daemon=True).start()
 
@@ -1096,6 +1167,8 @@ class ShareWindow:
         self.sharing = bool(status and status.get("sharing"))
         self._tray_tip()
         self._lock(self.sharing)
+        if self._updating or self._quitting:
+            return
         if not self.sharing:
             self._show_idle()
             if status and status.get("error"):
@@ -1145,7 +1218,9 @@ class ShareWindow:
         for box in (self.stay, self.autostart):
             box.state(["!alternate"])
         self._apply_protocol_fields()
-        if not self._busy:
+        if self.update_button is not None:
+            self.update_button.configure(state="disabled" if self._busy or self._quitting else "normal")
+        if not self._busy and not self._quitting:
             self.button.configure(state="normal")
 
     def _show_error(self, message):
@@ -1175,6 +1250,95 @@ class ShareWindow:
             f"{APP_NAME}\n{APP_VERSION} beta\nBy {APP_AUTHOR}",
             parent=self.root,
         )
+
+    def _on_update(self):
+        if self._busy or self._quitting or self._updating:
+            return
+        self._show_window()
+        if update.install_mode() != "installed":
+            self._show_note(
+                "This window is running from the source folder. Update works from the installed Connectite."
+            )
+            return
+        self._updating = True
+        self._busy = True
+        self.button.configure(state="disabled")
+        if self.update_button is not None:
+            self.update_button.configure(state="disabled")
+        self.subtitle.set("Checking…")
+        threading.Thread(target=self._update_worker, daemon=True).start()
+
+    def _update_worker(self):
+        error = ""
+        version = ""
+        url = ""
+        digest = ""
+        try:
+            version, url, digest = update.fetch_latest_release()
+        except update.UpdateError as exc:
+            error = str(exc)
+        except Exception:
+            error = "Couldn't reach GitHub."
+        if self._alive() and not self._quitting:
+            self.root.after(0, lambda: self._update_checked(error, version, url, digest))
+
+    def _update_checked(self, error, version, url, digest):
+        if not self._alive() or self._quitting:
+            return
+        if error:
+            self._update_idle_done()
+            self._show_error(error)
+            return
+        if not update.version_is_newer(version, APP_VERSION):
+            self._update_idle_done()
+            self._show_note(f"Connectite {APP_VERSION} is already the latest.")
+            return
+        if not messagebox.askokcancel(
+            f"Update to Connectite {version}?",
+            "This downloads the latest release from GitHub. "
+            "A share that is already running stays up. Connectite will close and open again.",
+            parent=self.root,
+        ):
+            self._update_idle_done()
+            return
+        self.subtitle.set("Updating…")
+        threading.Thread(target=self._update_install_worker, args=(url, digest), daemon=True).start()
+
+    def _update_install_worker(self, url, digest):
+        error = ""
+        try:
+            update.install_release(url, digest)
+        except update.UpdateError as exc:
+            error = str(exc)
+        except Exception:
+            error = "The update did not finish."
+        if self._alive() and not self._quitting:
+            self.root.after(0, lambda: self._update_installed(error))
+
+    def _update_installed(self, error):
+        if not self._alive() or self._quitting:
+            return
+        if error:
+            self._update_idle_done()
+            self._show_error(error)
+            return
+        self._drop_tray()
+        try:
+            update.relaunch()
+        except Exception as exc:
+            self.attach_tray()
+            self._update_idle_done()
+            self._show_error(str(exc))
+
+    def _update_idle_done(self):
+        self._updating = False
+        self._busy = False
+        if not self._alive():
+            return
+        self.button.configure(state="normal")
+        if self.update_button is not None:
+            self.update_button.configure(state="normal")
+        self._pull_status()
 
     def _alive(self):
         try:
