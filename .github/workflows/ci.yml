@@ -33,3 +33,4 @@ jobs:
       - name: Build installer executable
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build.ps1
+
