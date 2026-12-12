@@ -262,7 +262,8 @@ def relaunch():
     if not script.is_file():
         raise UpdateError("Connectite was not found after setup.")
     program = pythonw()
-    os.execv(program, [program, str(script)])
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen([program, str(script)], creationflags=flags, close_fds=True)
 
 
 def _setup_log_line():

@@ -1242,7 +1242,8 @@ class ShareWindow:
             try:
                 service.send_command("stay", enabled=enabled)
             except Exception as exc:
-                self.root.after(0, lambda: self._show_error(str(exc)))
+                msg = str(exc)
+                self.root.after(0, lambda msg=msg: self._show_error(msg))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1305,14 +1306,16 @@ class ShareWindow:
         try:
             service.start_sharing(self.settings)
         except Exception as exc:
-            self.root.after(0, lambda: self._show_error(str(exc)))
+            msg = str(exc)
+            self.root.after(0, lambda msg=msg: self._show_error(msg))
         self.root.after(0, self._finish_busy)
 
     def _stop_worker(self):
         try:
             service.stop_sharing()
         except Exception as exc:
-            self.root.after(0, lambda: self._show_error(str(exc)))
+            msg = str(exc)
+            self.root.after(0, lambda msg=msg: self._show_error(msg))
         self.root.after(0, self._finish_busy)
 
     def _finish_busy(self):
@@ -1357,7 +1360,8 @@ class ShareWindow:
         except Exception as exc:
             self._refreshing = False
             if self._alive():
-                self.root.after(0, lambda: self._show_error(str(exc)))
+                msg = str(exc)
+                self.root.after(0, lambda msg=msg: self._show_error(msg))
             return
         self._refreshing = False
         if self._alive():
@@ -1678,6 +1682,7 @@ class ShareWindow:
         self._drop_tray()
         try:
             update.relaunch()
+            self.root.destroy()
         except Exception as exc:
             self.attach_tray()
             self._update_idle_done()
