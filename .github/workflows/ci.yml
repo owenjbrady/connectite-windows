@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install lint tools
+        run: python -m pip install --upgrade pip ruff
+
+      - name: Lint Python
+        run: ruff check --select E9,F63,F7,F82 .
+
+      - name: Run unit tests and CLI checks
+        run: |
+          python tests\test_logic.py
+          python connectite.py --check
+          python connectite.py --check-ui
+
+      - name: Build installer executable
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build.ps1
