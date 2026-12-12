@@ -1581,6 +1581,13 @@ def wan_dns(snap, wan_index):
     return []
 
 
+def adapter_name(snap, index):
+    if not index:
+        return ""
+    item = next((row for row in snap.get("hidden") or [] if int(row.get("index") or 0) == int(index)), None)
+    return str((item or {}).get("name") or "")
+
+
 def wan_text(snap, source_index):
     if not source_index:
         return "No internet. This computer is the network."
@@ -1970,8 +1977,11 @@ try {
         run_ps(connection_sharing_script(wan_index, lan_index, "stop"), timeout=90, sta=True)
 
 
-def allow_lan(name):
+def allow_lan(name, http_port=8080):
     alias = _alias(name)
+    port = int(http_port or 8080)
+    if port < 1 or port > 65535:
+        port = 8080
     run_ps(
         f"""
 Get-NetFirewallRule -Group Connectite -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
@@ -1980,7 +1990,7 @@ $rules = @(
   @('Connectite DNS','UDP',53),
   @('Connectite DNS TCP','TCP',53),
   @('Connectite UDP 123','UDP',123),
-  @('Connectite status','TCP',80),
+  @('Connectite status','TCP',{port}),
   @('Connectite DHCPv6','UDP',547)
 )
 foreach ($rule in $rules) {{
@@ -1990,6 +2000,71 @@ foreach ($rule in $rules) {{
 'ok'
 """
     )
+
+
+def multicore_tuning_script(names):
+    """Build PowerShell to enable multicore RSS and disable RSC offload stalls."""
+    cleaned = []
+    seen = set()
+    for name in names or []:
+        text = _text(name)
+        if text and text not in seen:
+            seen.add(text)
+            cleaned.append(f"'{_alias(text)}'")
+    if not cleaned:
+        return "@()"
+    array = ", ".join(cleaned)
+    return f"""
+$rows = @()
+foreach ($n in @({array})) {{
+  $rss = Get-NetAdapterRss -Name $n -ErrorAction SilentlyContinue | Select-Object -First 1
+  $rsc = Get-NetAdapterRsc -Name $n -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($rss -or $rsc) {{
+    $rows += [pscustomobject]@{{
+      name = $n
+      rss = if ($rss) {{ [bool]$rss.Enabled }} else {{ $null }}
+      rsc4 = if ($rsc) {{ [bool]$rsc.IPv4Enabled }} else {{ $null }}
+      rsc6 = if ($rsc) {{ [bool]$rsc.IPv6Enabled }} else {{ $null }}
+    }}
+  }}
+  Enable-NetAdapterRss -Name $n -ErrorAction SilentlyContinue | Out-Null
+  Disable-NetAdapterRsc -Name $n -IPv4 -IPv6 -ErrorAction SilentlyContinue | Out-Null
+}}
+@($rows)
+"""
+
+
+def tune_multicore_networking(wan_name, lan_name):
+    """Enable kernel multi-core RSS and turn off RSC on active WAN/LAN adapters."""
+    script = multicore_tuning_script([wan_name, lan_name])
+    if script == "@()":
+        return []
+    try:
+        return as_list(run_ps(script))
+    except ShareError:
+        return []
+
+
+def restore_nic_tuning_lines(rows):
+    lines = []
+    for row in rows or []:
+        name = _text((row or {}).get("name"))
+        if not name:
+            continue
+        alias = _alias(name)
+        rss = row.get("rss")
+        if rss is True:
+            lines.append(f"Enable-NetAdapterRss -Name '{alias}' -ErrorAction SilentlyContinue | Out-Null")
+        elif rss is False:
+            lines.append(f"Disable-NetAdapterRss -Name '{alias}' -ErrorAction SilentlyContinue | Out-Null")
+        if row.get("rsc4") is True and row.get("rsc6") is True:
+            lines.append(f"Enable-NetAdapterRsc -Name '{alias}' -IPv4 -IPv6 -ErrorAction SilentlyContinue | Out-Null")
+        else:
+            if row.get("rsc4") is True:
+                lines.append(f"Enable-NetAdapterRsc -Name '{alias}' -IPv4 -ErrorAction SilentlyContinue | Out-Null")
+            if row.get("rsc6") is True:
+                lines.append(f"Enable-NetAdapterRsc -Name '{alias}' -IPv6 -ErrorAction SilentlyContinue | Out-Null")
+    return lines
 
 
 def close_lan_firewall():
@@ -2609,6 +2684,7 @@ def restore_saved(state=None):
         ps_lines.append(
             f"Set-DnsClientServerAddress -InterfaceIndex {index} -ResetServerAddresses -ErrorAction SilentlyContinue | Out-Null"
         )
+    ps_lines.extend(restore_nic_tuning_lines(state.get("nic_tuning")))
     ps_lines.append("'ok'")
     try:
         run_ps("\n".join(ps_lines))

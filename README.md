@@ -1,10 +1,10 @@
 # Connectite for Windows
 
-Connectite (`v0.8.18` beta) is a lightweight, zero-dependency software router for Windows 10 and Windows 11. Pair any upstream **WAN**—Ethernet, Wi-Fi, a USB-tethered Android phone, or no internet at all—with an Ethernet or Wi-Fi **LAN**, and Connectite handles IPv4/IPv6 addressing, DHCPv4/DHCPv6, prefix delegation, local `.lan` DNS, NTP, NAT, and a live status page across whichever adapters you have connected.
+Connectite (`v0.8.19` beta) is a lightweight, zero-dependency software router for Windows 10 and Windows 11. Pair any upstream **WAN**—Ethernet, Wi-Fi, a USB-tethered Android phone, or no internet at all—with an Ethernet or Wi-Fi **LAN**, and Connectite handles IPv4/IPv6 addressing, DHCPv4/DHCPv6, prefix delegation, local `.lan` DNS, NTP, NAT, and a live status page across whichever adapters you have connected.
 
 ## Download & Install
 
-Download [Connectite-Setup.exe](https://github.com/owenjbrady/connectite-windows/releases/download/v0.8.18/Connectite-Setup.exe) and run it, or build the setup executable from source:
+Download [Connectite-Setup.exe](https://github.com/owenjbrady/connectite-windows/releases/download/v0.8.19/Connectite-Setup.exe) and run it, or build the setup executable from source:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build.ps1

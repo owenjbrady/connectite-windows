@@ -1240,6 +1240,68 @@ def test_security_and_protocol_hardening():
         winnet.snapshot = real_snap
         winnet.time.sleep = real_sleep
 
+    # 9. Status HTTP uses 8080/fallback (never stalls on port 80), caches DNS answers,
+    #    and multicore RSS/RSC tuning scripts parse cleanly and restore on stop.
+    import subprocess
+
+    page_share = service.Share()
+    page_share.gateway = "127.0.0.1"
+    page_share.records = records
+    blocker = socket.socket()
+    try:
+        blocker.bind(("127.0.0.1", 8080))
+        blocker.listen(1)
+        page_share._open_http()
+        assert page_share.http_sockets
+        assert page_share.http_port != 80
+        assert page_share.http_port != 8080
+        assert page_share.page_error == ""
+        assert any(f":{page_share.http_port}/" in line for line in page_share.lines())
+    except OSError:
+        page_share._open_http()
+        assert page_share.http_sockets
+        assert page_share.http_port != 80
+    finally:
+        blocker.close()
+        page_share._close_sockets()
+
+    fake_reply = (
+        struct.pack("!HHHHHH", 0x1234, 0x8180, 1, 1, 0, 0)
+        + landns._labels("example.com")
+        + struct.pack("!HH", 1, 1)
+        + landns._answer("example.com", 1, socket.inet_aton("93.184.216.34"), ttl=60)
+    )
+    q1 = dns_query("example.com")
+    q2 = struct.pack("!H", 0xBEEF) + q1[2:]
+    page_share._dns_cache_put(q1, fake_reply)
+    cached = page_share._dns_cache_get(q2)
+    assert cached is not None and cached[:2] == q2[:2] and cached[2:] == fake_reply[2:]
+
+    service._boost_process_performance()
+    assert "nic_tuning" in inspect.getsource(winnet.restore_saved)
+    tune_ps = winnet.multicore_tuning_script(["Ethernet 2", "Wi-Fi"])
+    restore_ps = "\n".join(winnet.restore_nic_tuning_lines([{"name": "Wi-Fi", "rss": True, "rsc4": True, "rsc6": False}]))
+    for ps_body in (tune_ps, restore_ps):
+        p = Path(tempfile.mktemp(suffix=".ps1"))
+        p.write_text(ps_body, encoding="utf-8")
+        try:
+            done = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('%s', [ref]$null, [ref]$e); if ($e) { $e | Out-String; exit 1 }"
+                    % str(p),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert done.returncode == 0, done.stdout or done.stderr
+        finally:
+            p.unlink(missing_ok=True)
+
 
 def main():
     test_addresses()

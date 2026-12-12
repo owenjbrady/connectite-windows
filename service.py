@@ -45,6 +45,7 @@ from netlogic import (
 from winnet import (
     StayAwake,
     adapter_bytes,
+    adapter_name,
     add_prefix_route,
     address_ready,
     allow_lan,
@@ -71,14 +72,44 @@ from winnet import (
     start_hotspot,
     start_nat,
     stop_hosted,
+    tune_multicore_networking,
     wait_for_broadcast_adapter,
     wan_dns,
     wan_text,
 )
 
 CONTROL_PORT = 47631
+STATUS_HTTP_PORTS = (8080, 8081, 8888, 8765, 80, 0)
+DNS_CACHE_TTL = 30.0
+DNS_CACHE_MAX = 1024
 _MUTEX = None
 _ACL_DONE = False
+
+
+def _boost_process_performance():
+    """Keep the sharing engine off Windows 11 Efficiency/EcoQoS throttling."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.windll.kernel32
+        handle = kernel.GetCurrentProcess()
+        # ABOVE_NORMAL_PRIORITY_CLASS keeps DNS/DHCP responsive under load.
+        kernel.SetPriorityClass(handle, 0x00008000)
+
+        class PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
+            _fields_ = [
+                ("Version", wintypes.ULONG),
+                ("ControlMask", wintypes.ULONG),
+                ("StateMask", wintypes.ULONG),
+            ]
+
+        state = PROCESS_POWER_THROTTLING_STATE(1, 0x1, 0)
+        kernel.SetProcessInformation(handle, 4, ctypes.byref(state), ctypes.sizeof(state))
+    except (AttributeError, OSError):
+        pass
 
 
 def pythonw():
@@ -455,9 +486,13 @@ class Share:
         self.awake = StayAwake()
         self.sockets = []
         self.http_sockets = []
+        self.http_port = 8080
+        self.http_pool = None
         self.dhcp = None
         self.v6 = None
         self.records = {}
+        self._dns_cache = {}
+        self._dns_cache_lock = threading.Lock()
         self.pkt = False
         self.dhcp_sock = None
         self.dns_sock = None
@@ -474,6 +509,7 @@ class Share:
         self.lan_mac = "02:00:00:00:00:01"
         self.radio_index = 0
         self.wan_index = 0
+        self.wan_name = ""
         self._neighbors = []
         self.cached_routes = None
         self.gateway = ""
@@ -541,6 +577,7 @@ class Share:
             "lid_dc": None,
             "stay_awake": False,
             "pd_routes": [],
+            "nic_tuning": [],
         }
         try:
             # The physical adapter the user picked. A hosted-network share
@@ -559,6 +596,7 @@ class Share:
                 self._configure_lan(plan)
             self._remember_wan(plan)
             self._forward_and_nat(plan)
+            self._tune_adapters()
             if self.dhcp_owner == "windows" and self.gateway and plan.get("ipv4"):
                 # Internet Connection Sharing applies the LAN address after NAT
                 # starts. Binding before that address exists fails with 10049.
@@ -648,8 +686,15 @@ class Share:
         fresh = snapshot()
         skip = self.radio_index if self.mode == "wifi" else 0
         self.wan_index = self._choose_wan(fresh, plan.get("source") or "", self.lan_index, skip)
+        self.wan_name = adapter_name(fresh, self.wan_index)
         self.upstream = wan_dns(fresh, self.wan_index) if self.wan_index else []
         self.wan_label = wan_text(fresh, self.wan_index)
+
+    def _tune_adapters(self):
+        rows = tune_multicore_networking(self.wan_name, self.lan_name)
+        if rows:
+            self.state["nic_tuning"] = rows
+            self._commit()
 
     def _bring_up_wifi(self, snap, adapter):
         before = {
@@ -794,15 +839,15 @@ class Share:
         self._commit()
 
     def _open_sockets(self, plan):
+        self._open_http()
         try:
-            allow_lan(self.lan_name)
+            allow_lan(self.lan_name, http_port=self.http_port)
         except ShareError as exc:
             raise ShareError(f"Windows could not open the firewall for the LAN. {exc}") from exc
         if plan.get("ipv4") and self.dhcp_owner != "windows":
             self._open_dhcp(plan)
         self._open_dns(plan)
         self._open_ntp()
-        self._open_http()
         if plan.get("ipv6"):
             self._open_ipv6(plan)
 
@@ -844,7 +889,8 @@ class Share:
     def _open_dns(self, plan):
         if self.gateway:
             if self.dns_pool is None:
-                self.dns_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="connectite-dns")
+                workers = min(64, max(16, (os.cpu_count() or 4) * 8))
+                self.dns_pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="connectite-dns")
             sock = self._optional_udp(self.gateway, 53)
             if sock is None:
                 # Windows keeps port 53 when it owns DHCP. The log is enough.
@@ -856,7 +902,7 @@ class Share:
                 tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 tcp.bind((self.gateway, 53))
-                tcp.listen(8)
+                tcp.listen(32)
                 tcp.setblocking(False)
                 self.dns_tcp_sock = tcp
                 self.sockets.append(tcp)
@@ -880,17 +926,30 @@ class Share:
         if not self.gateway:
             self.page_error = "The status page has no LAN address yet."
             return
-        try:
-            sock = socket.socket()
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind((self.gateway, 80))
-            sock.listen(8)
-            sock.setblocking(False)
-        except OSError as exc:
-            self.page_error = f"The status page could not use port 80. {exc}"
-            return
-        self.http_sockets.append(sock)
-        self.sockets.append(sock)
+        last_exc = None
+        for port in STATUS_HTTP_PORTS:
+            sock = None
+            try:
+                sock = socket.socket()
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind((self.gateway, port))
+                self.http_port = sock.getsockname()[1]
+                sock.listen(32)
+                sock.setblocking(False)
+                if self.http_pool is None:
+                    self.http_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="connectite-http")
+                self.http_sockets.append(sock)
+                self.sockets.append(sock)
+                self.page_error = ""
+                return
+            except OSError as exc:
+                last_exc = exc
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+        self.page_error = f"The status page could not open a listening port. {last_exc}"
 
     def _optional_udp(self, host, port):
         try:
@@ -1091,6 +1150,11 @@ class Share:
         if self.dns_pool is not None:
             self.dns_pool.shutdown(wait=False)
             self.dns_pool = None
+        if self.http_pool is not None:
+            self.http_pool.shutdown(wait=False)
+            self.http_pool = None
+        with self._dns_cache_lock:
+            self._dns_cache.clear()
         self.ntp_sock = None
         self.dhcp6_sock = None
         self.ra_sock = None
@@ -1144,12 +1208,47 @@ class Share:
         except OSError as exc:
             log(f"DHCP reply was not sent. {exc}")
 
+    def _dns_cache_get(self, data):
+        decoded = landns.decode_query(data)
+        if not decoded or not decoded["name"] or len(data) < 2:
+            return None
+        key = (decoded["name"], decoded["type"], decoded["class"])
+        now = time.monotonic()
+        with self._dns_cache_lock:
+            entry = self._dns_cache.get(key)
+            if not entry:
+                return None
+            expires, payload = entry
+            if now >= expires:
+                self._dns_cache.pop(key, None)
+                return None
+        return data[:2] + payload[2:]
+
+    def _dns_cache_put(self, data, payload):
+        if len(payload) < 12 or (payload[3] & 0x0F) != 0:
+            return
+        ancount = struct.unpack_from("!H", payload, 6)[0]
+        if ancount <= 0:
+            return
+        decoded = landns.decode_query(data)
+        if not decoded or not decoded["name"]:
+            return
+        key = (decoded["name"], decoded["type"], decoded["class"])
+        now = time.monotonic()
+        with self._dns_cache_lock:
+            if len(self._dns_cache) >= DNS_CACHE_MAX and key not in self._dns_cache:
+                oldest = next(iter(self._dns_cache))
+                self._dns_cache.pop(oldest, None)
+            self._dns_cache[key] = (now + DNS_CACHE_TTL, payload)
+
     def _on_dns(self, sock):
         try:
             data, addr = sock.recvfrom(4096)
         except OSError:
             return
         reply = landns.local_reply(data, self.records)
+        if reply is None:
+            reply = self._dns_cache_get(data)
         if reply is not None:
             try:
                 sock.sendto(reply, addr)
@@ -1174,6 +1273,10 @@ class Share:
 
     def _serve_dns_tcp(self, conn, servers):
         try:
+            try:
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             conn.settimeout(3)
             header = _recv_exact(conn, 2)
             if len(header) != 2:
@@ -1185,14 +1288,17 @@ class Share:
             if len(query) != length:
                 return
             reply = landns.local_reply(query, self.records)
+            if reply is None:
+                reply = self._dns_cache_get(query)
             if reply is not None:
                 conn.sendall(struct.pack("!H", len(reply)) + reply)
                 return
+            per_server_timeout = 0.8 if len(servers) > 1 else 1.5
             for server in servers:
                 try:
                     family = socket.AF_INET6 if ":" in server else socket.AF_INET
                     with socket.socket(family, socket.SOCK_STREAM) as remote:
-                        remote.settimeout(2.0)
+                        remote.settimeout(per_server_timeout)
                         remote.connect((server, 53))
                         remote.sendall(struct.pack("!H", len(query)) + query)
                         r_hdr = _recv_exact(remote, 2)
@@ -1204,6 +1310,7 @@ class Share:
                         payload = _recv_exact(remote, r_len)
                         if len(payload) != r_len:
                             continue
+                    self._dns_cache_put(query, payload)
                     conn.sendall(struct.pack("!H", len(payload)) + payload)
                     return
                 except OSError:
@@ -1224,13 +1331,15 @@ class Share:
 
     def _forward_dns(self, sock, data, addr, servers):
         decoded = landns.decode_query(data)
+        per_server_timeout = 0.8 if len(servers) > 1 else 1.5
         for server in servers:
             try:
                 family = socket.AF_INET6 if ":" in server else socket.AF_INET
                 with socket.socket(family, socket.SOCK_DGRAM) as remote:
-                    remote.settimeout(1.5)
+                    remote.settimeout(per_server_timeout)
                     remote.sendto(data, (server, 53))
                     payload, _who = remote.recvfrom(4096)
+                self._dns_cache_put(data, payload)
                 sock.sendto(payload, addr)
                 return
             except OSError:
@@ -1262,16 +1371,25 @@ class Share:
             conn, _addr = sock.accept()
         except OSError:
             return
-        threading.Thread(target=self._serve_page, args=(conn,), daemon=True).start()
+        if self.http_pool is not None:
+            self.http_pool.submit(self._serve_page, conn)
+        else:
+            threading.Thread(target=self._serve_page, args=(conn,), daemon=True).start()
 
     def _serve_page(self, conn):
         try:
+            try:
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             conn.settimeout(3)
             try:
                 conn.recv(4096)
             except OSError:
                 return
-            conn.sendall(lanpage.page(self._page_gateway(), self._battery(), self.wan_label, self.clients()))
+            conn.sendall(
+                lanpage.page(self._page_gateway(), self._battery(), self.wan_label, self.clients(), port=self.http_port)
+            )
         except OSError:
             return
         finally:
@@ -1416,7 +1534,11 @@ class Share:
         if self.stay and self.awake.active:
             parts.append("awake")
         if self.http_sockets:
-            parts.append("status page")
+            suffix = "" if int(self.http_port or 8080) == 80 else f":{int(self.http_port)}"
+            if self.dhcp_owner == "windows" and self.gateway:
+                parts.append(f"status page http://{self.gateway}{suffix}/")
+            else:
+                parts.append(f"status page http://connectite.lan{suffix}/")
         if parts:
             lines.append("Router    " + ", ".join(parts))
         if self.page_error:
@@ -1678,6 +1800,7 @@ def engine_main(settings_path=None):
     if not hold_mutex():
         log("The share engine is already running.")
         raise SystemExit(0)
+    _boost_process_performance()
     existing = load_saved_state()
     if existing and existing.get("active"):
         log("Restoring a share that was still marked active.")
