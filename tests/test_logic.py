@@ -1159,6 +1159,47 @@ def test_security_and_protocol_hardening():
     import connectite as cli_entry
     assert cli_entry.APP_VERSION == setup.APP_VERSION == APP_VERSION
 
+    # 6. Win32 fast paths and DNS-over-TCP local reply.
+    import socket
+    import threading
+    import winnet
+
+    onlink, delegated = winnet.ipv6_routes(0)
+    assert isinstance(onlink, list) and isinstance(delegated, list)
+    assert isinstance(winnet.link_local(1), str)
+    assert isinstance(winnet.battery_line(), str)
+
+    share = service.Share()
+    share.records = records
+    left, right = socket.socketpair()
+    try:
+        q = dns_query("connectite.lan")
+        t = threading.Thread(target=share._serve_dns_tcp, args=(right, []), daemon=True)
+        t.start()
+        left.sendall(struct.pack("!H", len(q)) + q)
+        hdr = service._recv_exact(left, 2)
+        assert len(hdr) == 2
+        rlen = struct.unpack("!H", hdr)[0]
+        payload = service._recv_exact(left, rlen)
+        assert len(payload) == rlen
+        assert ipaddress.IPv4Address("10.42.0.1").packed in payload
+        t.join(timeout=2)
+    finally:
+        left.close()
+        right.close()
+
+    # 7. stop_nat skips ICS STA teardown when nat_kind == 'winnat'.
+    calls = []
+    real_run_ps = winnet.run_ps
+    try:
+        winnet.run_ps = lambda body, **_kw: calls.append(body) or "ok"
+        winnet.stop_nat(4, 12, nat_kind="winnat")
+        assert len(calls) == 1
+        winnet.stop_nat(4, 12, nat_kind="ics")
+        assert len(calls) == 3
+    finally:
+        winnet.run_ps = real_run_ps
+
 
 def main():
     test_addresses()

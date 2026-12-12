@@ -33,7 +33,7 @@ from netlogic import (
     normalize_reservations,
     save_settings,
 )
-from winnet import adapter_detail, adapter_menu, snapshot
+from winnet import adapter_advanced, adapter_detail, adapter_menu, snapshot
 
 APP_NAME = "Connectite for Windows"
 APP_AUTHOR = "Owen Brady"
@@ -1373,6 +1373,8 @@ class ShareWindow:
         item = self._adapter_rows.get(identity)
         if not item:
             return ""
+        if item.get("advanced") is None and item.get("name"):
+            item["advanced"] = adapter_advanced(item["name"])
         return adapter_detail(item)
 
     def _show_adapter_details(self):

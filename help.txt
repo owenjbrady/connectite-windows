@@ -1,5 +1,5 @@
 Connectite for Windows
-v0.8.14 beta
+v0.8.15 beta
 Easy software router
 By Owen Brady
 
@@ -79,7 +79,7 @@ The installed app
 
 Connectite installs for your user in %LOCALAPPDATA%\Programs\Connectite. Open it from the desktop shortcut or the Start menu. Those shortcuts do not open a command window.
 
-The setup program uses Python 3.15 or newer. When that Python is not already installed, the setup program installs it. Removing Connectite does not remove Python.
+The setup program uses Python 3.11 or newer. When that Python is not already installed, the setup program installs it. Removing Connectite does not remove Python.
 
 Remove Connectite from Settings, under Apps. That takes away the shortcuts and the program files. It does not stop a share that is running, and it does not delete the settings.
 

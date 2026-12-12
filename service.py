@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import ipaddress
@@ -49,6 +50,7 @@ from winnet import (
     allow_lan,
     bind_udp,
     enable_forwarding,
+    enable_forwarding_many,
     bus_text,
     chip_name,
     find_adapter,
@@ -459,6 +461,8 @@ class Share:
         self.pkt = False
         self.dhcp_sock = None
         self.dns_sock = None
+        self.dns_tcp_sock = None
+        self.dns_pool = None
         self.dns6_sock = None
         self.ntp_sock = None
         self.dhcp6_sock = None
@@ -494,6 +498,7 @@ class Share:
         self._last_ra = 0.0
         self._last_prefix_poll = 0.0
         self.dirty = False
+        self.status_dirty = False
 
     def start(self, settings):
         if self.running:
@@ -742,12 +747,12 @@ class Share:
             # The access point is up, but Windows did not enable Internet
             # Connection Sharing, so client addresses never reach the WAN.
             if plan.get("ipv4") and self.wan_index and self.lan_index:
-                for index in (self.lan_index, self.wan_index):
-                    previous = _forwarding_value(enable_forwarding(index, 4))
+                rows = enable_forwarding_many([(self.lan_index, 4), (self.wan_index, 4)])
+                for row in rows:
                     self.state["forwarding"].append(
-                        {"index": index, "family": 4, "previous": previous}
+                        {"index": row["index"], "family": row["family"], "previous": _forwarding_value(row["previous"])}
                     )
-                    self._commit()
+                self._commit()
                 self._engage_nat(plan)
             return
         families = []
@@ -758,11 +763,13 @@ class Share:
         indexes = [self.lan_index]
         if self.wan_index and self.wan_index != self.lan_index:
             indexes.append(self.wan_index)
-        for index in indexes:
-            for family in families:
-                previous = _forwarding_value(enable_forwarding(index, family))
-                self.state["forwarding"].append({"index": index, "family": family, "previous": previous})
-                self._commit()
+        pairs = [(index, family) for index in indexes for family in families]
+        if pairs:
+            for row in enable_forwarding_many(pairs):
+                self.state["forwarding"].append(
+                    {"index": row["index"], "family": row["family"], "previous": _forwarding_value(row["previous"])}
+                )
+            self._commit()
         if plan.get("ipv4") and self.wan_index:
             self._engage_nat(plan)
 
@@ -832,6 +839,8 @@ class Share:
 
     def _open_dns(self, plan):
         if self.gateway:
+            if self.dns_pool is None:
+                self.dns_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="connectite-dns")
             sock = self._optional_udp(self.gateway, 53)
             if sock is None:
                 # Windows keeps port 53 when it owns DHCP. The log is enough.
@@ -839,6 +848,16 @@ class Share:
                     self.page_error = self.page_error or "DNS could not use port 53."
             else:
                 self.dns_sock = sock
+            try:
+                tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                tcp.bind((self.gateway, 53))
+                tcp.listen(8)
+                tcp.setblocking(False)
+                self.dns_tcp_sock = tcp
+                self.sockets.append(tcp)
+            except OSError as exc:
+                log(f"TCP port 53 on {self.gateway} is not available. {exc}")
         if not self.records:
             self.records = landns.local_records(self.gateway, self._gateway_v6(), plan.get("reservations") or [])
 
@@ -1064,6 +1083,10 @@ class Share:
         self.http_sockets.clear()
         self.dhcp_sock = None
         self.dns_sock = None
+        self.dns_tcp_sock = None
+        if self.dns_pool is not None:
+            self.dns_pool.shutdown(wait=False)
+            self.dns_pool = None
         self.ntp_sock = None
         self.dhcp6_sock = None
         self.ra_sock = None
@@ -1073,6 +1096,8 @@ class Share:
             self._on_dhcp()
         elif sock is self.dns_sock:
             self._on_dns(sock)
+        elif sock is self.dns_tcp_sock:
+            self._on_dns_tcp(sock)
         elif sock is self.ntp_sock:
             self._on_ntp()
         elif sock in self.http_sockets:
@@ -1127,7 +1152,71 @@ class Share:
             except OSError:
                 return
             return
-        threading.Thread(target=self._forward_dns, args=(sock, data, addr, list(self.upstream)), daemon=True).start()
+        if self.dns_pool is not None:
+            self.dns_pool.submit(self._forward_dns, sock, data, addr, list(self.upstream))
+        else:
+            threading.Thread(target=self._forward_dns, args=(sock, data, addr, list(self.upstream)), daemon=True).start()
+
+    def _on_dns_tcp(self, sock):
+        try:
+            conn, _addr = sock.accept()
+        except OSError:
+            return
+        servers = list(self.upstream)
+        if self.dns_pool is not None:
+            self.dns_pool.submit(self._serve_dns_tcp, conn, servers)
+        else:
+            threading.Thread(target=self._serve_dns_tcp, args=(conn, servers), daemon=True).start()
+
+    def _serve_dns_tcp(self, conn, servers):
+        try:
+            conn.settimeout(3)
+            header = _recv_exact(conn, 2)
+            if len(header) != 2:
+                return
+            length = struct.unpack("!H", header)[0]
+            if length < 12 or length > 4096:
+                return
+            query = _recv_exact(conn, length)
+            if len(query) != length:
+                return
+            reply = landns.local_reply(query, self.records)
+            if reply is not None:
+                conn.sendall(struct.pack("!H", len(reply)) + reply)
+                return
+            for server in servers:
+                try:
+                    family = socket.AF_INET6 if ":" in server else socket.AF_INET
+                    with socket.socket(family, socket.SOCK_STREAM) as remote:
+                        remote.settimeout(2.0)
+                        remote.connect((server, 53))
+                        remote.sendall(struct.pack("!H", len(query)) + query)
+                        r_hdr = _recv_exact(remote, 2)
+                        if len(r_hdr) != 2:
+                            continue
+                        r_len = struct.unpack("!H", r_hdr)[0]
+                        if r_len < 12 or r_len > 65535:
+                            continue
+                        payload = _recv_exact(remote, r_len)
+                        if len(payload) != r_len:
+                            continue
+                    conn.sendall(struct.pack("!H", len(payload)) + payload)
+                    return
+                except OSError:
+                    continue
+            decoded = landns.decode_query(query)
+            if decoded:
+                hdr = struct.pack("!HHHHHH", decoded["id"], 0x8002, 1, 0, 0, 0)
+                question = landns._labels(decoded["name"]) + struct.pack("!HH", decoded["type"], 1)
+                fail_pkt = hdr + question
+                conn.sendall(struct.pack("!H", len(fail_pkt)) + fail_pkt)
+        except OSError:
+            return
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     def _forward_dns(self, sock, data, addr, servers):
         decoded = landns.decode_query(data)
@@ -1343,12 +1432,14 @@ class Share:
             f"LAN data  received {format_bytes(counts['received'])}, "
             f"sent {format_bytes(counts['sent'])} since boot"
         )
+        self.status_dirty = True
 
     def refresh_neighbors(self):
         if not self.lan_index:
             return
         try:
             self._neighbors = group_neighbors(neighbors(self.lan_index))
+            self.status_dirty = True
         except ShareError as exc:
             log(str(exc))
 
@@ -1383,6 +1474,7 @@ class EngineProcess:
             error="" if self.share.running else self.error,
         )
         threading.Thread(target=self._slow, daemon=True).start()
+        last_publish = time.monotonic()
         while not self.exit:
             sockets = [self.control]
             with self.lock:
@@ -1412,7 +1504,11 @@ class EngineProcess:
                         self.share.tick()
                     except Exception as exc:
                         log(str(exc))
-                    self._publish("Sharing", ready=True, sharing=True, error="")
+                    now = time.monotonic()
+                    if self.share.status_dirty or (now - last_publish >= 1.5):
+                        self.share.status_dirty = False
+                        last_publish = now
+                        self._publish("Sharing", ready=True, sharing=True, error="")
         self._publish("Stopped", ready=True, sharing=False, error="")
 
     def _slow(self):
@@ -1530,6 +1626,18 @@ class EngineProcess:
             publish_status(body)
         except OSError as exc:
             log(str(exc))
+
+
+def _recv_exact(conn, count):
+    chunks = []
+    remaining = count
+    while remaining > 0:
+        chunk = conn.recv(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
 
 
 def _read_json(conn):

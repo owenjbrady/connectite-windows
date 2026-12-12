@@ -78,6 +78,174 @@ _GENERIC_PHONE_TEXT = re.compile(
 SCOPE_KEY = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters"
 STATE_NAME = "state.json"
 
+_PNP_CACHE = {}
+_DRIVER_CACHE = {"key": None, "rows": []}
+_IPHLP_STATE = {}
+
+
+def _iphlp_structures():
+    """Lazily define Win32 iphlpapi ctypes bindings for sub-millisecond queries."""
+    cached = _IPHLP_STATE.get("api")
+    if cached is not None:
+        return cached
+    import ctypes
+    from ctypes import wintypes
+
+    iphlp = ctypes.WinDLL("iphlpapi")
+    if_max_str = 256
+    if_max_phys = 32
+
+    class GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.ULONG),
+            ("Data2", wintypes.USHORT),
+            ("Data3", wintypes.USHORT),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    class SOCKADDR_IN(ctypes.Structure):
+        _fields_ = [
+            ("sin_family", wintypes.USHORT),
+            ("sin_port", wintypes.USHORT),
+            ("sin_addr", ctypes.c_ubyte * 4),
+            ("sin_zero", ctypes.c_ubyte * 8),
+        ]
+
+    class SOCKADDR_IN6(ctypes.Structure):
+        _fields_ = [
+            ("sin6_family", wintypes.USHORT),
+            ("sin6_port", wintypes.USHORT),
+            ("sin6_flowinfo", wintypes.ULONG),
+            ("sin6_addr", ctypes.c_ubyte * 16),
+            ("sin6_scope_id", wintypes.ULONG),
+        ]
+
+    class SOCKADDR_INET(ctypes.Union):
+        _fields_ = [
+            ("Ipv4", SOCKADDR_IN),
+            ("Ipv6", SOCKADDR_IN6),
+            ("si_family", wintypes.USHORT),
+        ]
+
+    class IP_ADDRESS_PREFIX(ctypes.Structure):
+        _fields_ = [("Prefix", SOCKADDR_INET), ("PrefixLength", ctypes.c_uint8)]
+
+    class MIB_IF_ROW2(ctypes.Structure):
+        _fields_ = [
+            ("InterfaceLuid", ctypes.c_uint64),
+            ("InterfaceIndex", wintypes.ULONG),
+            ("InterfaceGuid", GUID),
+            ("Alias", ctypes.c_wchar * (if_max_str + 1)),
+            ("Description", ctypes.c_wchar * (if_max_str + 1)),
+            ("PhysicalAddressLength", wintypes.ULONG),
+            ("PhysicalAddress", ctypes.c_ubyte * if_max_phys),
+            ("PermanentPhysicalAddress", ctypes.c_ubyte * if_max_phys),
+            ("Mtu", wintypes.ULONG),
+            ("Type", wintypes.ULONG),
+            ("TunnelType", ctypes.c_int),
+            ("MediaType", ctypes.c_int),
+            ("PhysicalMediumType", ctypes.c_int),
+            ("AccessType", ctypes.c_int),
+            ("DirectionType", ctypes.c_int),
+            ("InterfaceAndOperStatusFlags", ctypes.c_uint8),
+            ("OperStatus", ctypes.c_int),
+            ("AdminStatus", ctypes.c_int),
+            ("MediaConnectState", ctypes.c_int),
+            ("NetworkGuid", GUID),
+            ("ConnectionType", ctypes.c_int),
+            ("TransmitLinkSpeed", ctypes.c_uint64),
+            ("ReceiveLinkSpeed", ctypes.c_uint64),
+            ("InOctets", ctypes.c_uint64),
+            ("InUcastPkts", ctypes.c_uint64),
+            ("InNUcastPkts", ctypes.c_uint64),
+            ("InDiscards", ctypes.c_uint64),
+            ("InErrors", ctypes.c_uint64),
+            ("InUnknownProtos", ctypes.c_uint64),
+            ("InUcastOctets", ctypes.c_uint64),
+            ("InMulticastOctets", ctypes.c_uint64),
+            ("InBroadcastOctets", ctypes.c_uint64),
+            ("OutOctets", ctypes.c_uint64),
+            ("OutUcastPkts", ctypes.c_uint64),
+            ("OutNUcastPkts", ctypes.c_uint64),
+            ("OutDiscards", ctypes.c_uint64),
+            ("OutErrors", ctypes.c_uint64),
+            ("OutUcastOctets", ctypes.c_uint64),
+            ("OutMulticastOctets", ctypes.c_uint64),
+            ("OutBroadcastOctets", ctypes.c_uint64),
+            ("OutQLen", ctypes.c_uint64),
+        ]
+
+    class MIB_IPNET_ROW2(ctypes.Structure):
+        _fields_ = [
+            ("Address", SOCKADDR_INET),
+            ("InterfaceLuid", ctypes.c_uint64),
+            ("InterfaceIndex", wintypes.ULONG),
+            ("PhysicalAddress", ctypes.c_ubyte * if_max_phys),
+            ("PhysicalAddressLength", wintypes.ULONG),
+            ("State", ctypes.c_int),
+            ("Flags", ctypes.c_uint8),
+            ("ReachabilityTime", wintypes.ULONG),
+        ]
+
+    class MIB_IPFORWARD_ROW2(ctypes.Structure):
+        _fields_ = [
+            ("InterfaceLuid", ctypes.c_uint64),
+            ("InterfaceIndex", wintypes.ULONG),
+            ("DestinationPrefix", IP_ADDRESS_PREFIX),
+            ("NextHop", SOCKADDR_INET),
+            ("SitePrefixLength", ctypes.c_uint8),
+            ("ValidLifetime", wintypes.ULONG),
+            ("PreferredLifetime", wintypes.ULONG),
+            ("Metric", wintypes.ULONG),
+            ("Protocol", ctypes.c_int),
+            ("Loopback", ctypes.c_uint8),
+            ("AutoconfigureAddress", ctypes.c_uint8),
+            ("Publish", ctypes.c_uint8),
+            ("Immortal", ctypes.c_uint8),
+            ("Age", wintypes.ULONG),
+            ("Origin", ctypes.c_int),
+        ]
+
+    class MIB_UNICASTIPADDRESS_ROW(ctypes.Structure):
+        _fields_ = [
+            ("Address", SOCKADDR_INET),
+            ("InterfaceLuid", ctypes.c_uint64),
+            ("InterfaceIndex", wintypes.ULONG),
+            ("PrefixOrigin", ctypes.c_int),
+            ("SuffixOrigin", ctypes.c_int),
+            ("ValidLifetime", wintypes.ULONG),
+            ("PreferredLifetime", ctypes.c_uint32),
+            ("OnLinkPrefixLength", ctypes.c_uint8),
+            ("SkipAsSource", ctypes.c_uint8),
+            ("DadState", ctypes.c_int),
+            ("ScopeId", wintypes.ULONG),
+            ("CreationTimeStamp", ctypes.c_int64),
+        ]
+
+    iphlp.ConvertInterfaceAliasToLuid.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_uint64)]
+    iphlp.ConvertInterfaceAliasToLuid.restype = wintypes.ULONG
+    iphlp.GetIfEntry2.argtypes = [ctypes.POINTER(MIB_IF_ROW2)]
+    iphlp.GetIfEntry2.restype = wintypes.ULONG
+    iphlp.GetIpNetTable2.argtypes = [wintypes.USHORT, ctypes.POINTER(ctypes.c_void_p)]
+    iphlp.GetIpNetTable2.restype = wintypes.ULONG
+    iphlp.GetIpForwardTable2.argtypes = [wintypes.USHORT, ctypes.POINTER(ctypes.c_void_p)]
+    iphlp.GetIpForwardTable2.restype = wintypes.ULONG
+    iphlp.GetUnicastIpAddressTable.argtypes = [wintypes.USHORT, ctypes.POINTER(ctypes.c_void_p)]
+    iphlp.GetUnicastIpAddressTable.restype = wintypes.ULONG
+    iphlp.FreeMibTable.argtypes = [ctypes.c_void_p]
+    iphlp.FreeMibTable.restype = None
+
+    bundle = {
+        "ctypes": ctypes,
+        "iphlp": iphlp,
+        "MIB_IF_ROW2": MIB_IF_ROW2,
+        "MIB_IPNET_ROW2": MIB_IPNET_ROW2,
+        "MIB_IPFORWARD_ROW2": MIB_IPFORWARD_ROW2,
+        "MIB_UNICASTIPADDRESS_ROW": MIB_UNICASTIPADDRESS_ROW,
+    }
+    _IPHLP_STATE["api"] = bundle
+    return bundle
+
 
 def is_admin():
     import ctypes
@@ -554,14 +722,22 @@ def _advanced(raw):
 
 
 def _attach_radios(adapters):
-    try:
-        drivers = wifi_drivers()
-    except (ShareError, OSError):
+    physical = [item for item in adapters if item.get("kind") == "wifi" and not item.get("virtual")]
+    if not physical:
         return
+    cache_key = tuple(sorted((item.get("index") or 0, item.get("name") or "") for item in physical))
+    if _DRIVER_CACHE["key"] == cache_key and _DRIVER_CACHE["rows"]:
+        drivers = _DRIVER_CACHE["rows"]
+    else:
+        try:
+            drivers = wifi_drivers()
+        except (ShareError, OSError):
+            return
+        _DRIVER_CACHE["key"] = cache_key
+        _DRIVER_CACHE["rows"] = drivers
     if not drivers:
         return
     by_name = {row["name"]: row for row in drivers if row.get("name")}
-    physical = [item for item in adapters if item.get("kind") == "wifi" and not item.get("virtual")]
     for item in physical:
         match = by_name.get(item.get("name") or "")
         if match and match.get("radios"):
@@ -572,14 +748,41 @@ def _attach_radios(adapters):
         missing[0]["radios"] = radio_rows[0]["radios"]
 
 
-def snapshot():
+def adapter_advanced(name):
+    """Fetch driver advanced properties on demand for one adapter."""
+    alias = _alias(name)
+    try:
+        raw = run_ps(
+            f"""
+@(Get-NetAdapter -Name '{alias}' -ErrorAction SilentlyContinue |
+  Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue |
+  Select-Object -First 64 | ForEach-Object {{
+    $value = ''
+    if ($null -ne $_.DisplayValue) {{ $value = [string]$_.DisplayValue }}
+    if ($value.Length -gt 160) {{ $value = $value.Substring(0, 160) }}
+    [pscustomobject]@{{ Name = [string]$_.DisplayName; Value = $value }}
+  }})
+"""
+        )
+    except ShareError:
+        return []
+    return _advanced(raw)
+
+
+def snapshot(include_advanced=False):
     """Adapters, addresses, and the default route. Does not change anything."""
+    known_pnp = [key for key in _PNP_CACHE if key]
+    known_literal = ", ".join("'" + key.replace("'", "''") + "'" for key in known_pnp)
+    adv_flag = "$true" if include_advanced else "$false"
     data = run_ps(
-        """
-$adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
+        f"""
+$knownPnp = @{{}}
+foreach ($id in @({known_literal})) {{ $knownPnp[$id] = $true }}
+$includeAdv = {adv_flag}
+$adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {{
   $description = [string]$_.InterfaceDescription
-  if (-not $description) { $description = [string]$_.DriverDescription }
-  $row = [pscustomobject]@{
+  if (-not $description) {{ $description = [string]$_.DriverDescription }}
+  $row = [pscustomobject]@{{
     Name = [string]$_.Name
     Index = [int]$_.ifIndex
     Mac = [string]$_.MacAddress
@@ -591,7 +794,7 @@ $adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     Driver = [string]$_.DriverName
     DriverFile = [string]$_.DriverFileName
     DriverVersion = [string]$_.DriverVersion
-    DriverDate = $(if ($_.DriverDate) { '{0:yyyy-MM-dd}' -f $_.DriverDate } else { '' })
+    DriverDate = $(if ($_.DriverDate) {{ '{{0:yyyy-MM-dd}}' -f $_.DriverDate }} else {{ '' }})
     Speed = [string]$_.LinkSpeed
     Pnp = [string]$_.PnPDeviceID
     Maker = [string]$_.DriverProvider
@@ -602,77 +805,78 @@ $adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
     Location = ''
     BusReported = ''
     Advanced = @()
-  }
-  # Pipe the adapter. -Name treats * in "Local Area Connection* 9" as a wildcard.
-  try {
-    $hw = $_ | Get-NetAdapterHardwareInfo -ErrorAction SilentlyContinue
-    if ($hw -is [System.Array]) { $hw = $hw | Select-Object -First 1 }
-    if ($hw) {
-      if ($null -ne $hw.Bus) { $row.Bus = [string]$hw.Bus }
-      if ($null -ne $hw.Device) { $row.Device = [string]$hw.Device }
-      if ($null -ne $hw.Function) { $row.Function = [string]$hw.Function }
-    }
-  } catch {}
-  if ($row.Pnp) {
-    try {
+  }}
+  if ($row.Pnp -and -not $knownPnp.ContainsKey($row.Pnp)) {{
+    try {{
+      $hw = $_ | Get-NetAdapterHardwareInfo -ErrorAction SilentlyContinue
+      if ($hw -is [System.Array]) {{ $hw = $hw | Select-Object -First 1 }}
+      if ($hw) {{
+        if ($null -ne $hw.Bus) {{ $row.Bus = [string]$hw.Bus }}
+        if ($null -ne $hw.Device) {{ $row.Device = [string]$hw.Device }}
+        if ($null -ne $hw.Function) {{ $row.Function = [string]$hw.Function }}
+      }}
+    }} catch {{}}
+    try {{
       $dev = Get-PnpDevice -InstanceId $row.Pnp -ErrorAction SilentlyContinue
-      if ($dev) {
+      if ($dev) {{
         $row.Friendly = [string]$dev.FriendlyName
-        if ($dev.Manufacturer) { $row.Maker = [string]$dev.Manufacturer }
-      }
-    } catch {}
-    try {
+        if ($dev.Manufacturer) {{ $row.Maker = [string]$dev.Manufacturer }}
+      }}
+    }} catch {{}}
+    try {{
       $props = @(Get-PnpDeviceProperty -InstanceId $row.Pnp -KeyName @(
         'DEVPKEY_Device_LocationInfo',
         'DEVPKEY_Device_BusReportedDeviceDesc'
       ) -ErrorAction SilentlyContinue)
-      foreach ($prop in $props) {
+      foreach ($prop in $props) {{
         $key = [string]$prop.KeyName
         $val = [string]$prop.Data
-        if ($key -like '*LocationInfo*') { $row.Location = $val }
-        elseif ($key -like '*BusReported*') { $row.BusReported = $val }
-      }
-    } catch {}
-  }
-  try {
-    $adv = @($_ | Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue |
-      Select-Object -First 64 | ForEach-Object {
-        $value = ''
-        if ($null -ne $_.DisplayValue) { $value = [string]$_.DisplayValue }
-        if ($value.Length -gt 160) { $value = $value.Substring(0, 160) }
-        [pscustomobject]@{ Name = [string]$_.DisplayName; Value = $value }
-      })
-    $row.Advanced = $adv
-  } catch {}
+        if ($key -like '*LocationInfo*') {{ $row.Location = $val }}
+        elseif ($key -like '*BusReported*') {{ $row.BusReported = $val }}
+      }}
+    }} catch {{}}
+  }}
+  if ($includeAdv) {{
+    try {{
+      $adv = @($_ | Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue |
+        Select-Object -First 64 | ForEach-Object {{
+          $value = ''
+          if ($null -ne $_.DisplayValue) {{ $value = [string]$_.DisplayValue }}
+          if ($value.Length -gt 160) {{ $value = $value.Substring(0, 160) }}
+          [pscustomobject]@{{ Name = [string]$_.DisplayName; Value = $value }}
+        }})
+      $row.Advanced = $adv
+    }} catch {{}}
+  }}
   $row
-})
+}})
 $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-  Where-Object { $_.IPAddress -notlike '127.*' } |
-  ForEach-Object {
-    [pscustomobject]@{
+  Where-Object {{ $_.IPAddress -notlike '127.*' }} |
+  ForEach-Object {{
+    [pscustomobject]@{{
       Index = [int]$_.InterfaceIndex
       IP = [string]$_.IPAddress
       Prefix = [int]$_.PrefixLength
-    }
-  })
+    }}
+  }})
 $routes = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
   Sort-Object RouteMetric, InterfaceMetric |
-  ForEach-Object {
-    [pscustomobject]@{
+  ForEach-Object {{
+    [pscustomobject]@{{
       Index = [int]$_.InterfaceIndex
       NextHop = [string]$_.NextHop
       Metric = [int]$_.RouteMetric
-    }
-  })
+    }}
+  }})
 $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-  Where-Object { $_.ServerAddresses } |
-  ForEach-Object {
-    [pscustomobject]@{
+  Where-Object {{ $_.ServerAddresses }} |
+  ForEach-Object {{
+    [pscustomobject]@{{
       Index = [int]$_.InterfaceIndex
       Servers = [string]($_.ServerAddresses -join ',')
-    }
-  })
-[pscustomobject]@{ Adapters = $adapters; Addresses = $addresses; Routes = $routes; Dns = $dns }
+    }}
+  }})
+[pscustomobject]@{{ Adapters = $adapters; Addresses = $addresses; Routes = $routes; Dns = $dns }}
 """,
         timeout=90,
     )
@@ -681,16 +885,44 @@ $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyCon
     adapters = []
     hidden = []
     for row in as_list(data.get("Adapters") if isinstance(data, dict) else None):
+        pnp_id = _text(row.get("Pnp"))
+        cached_hw = _PNP_CACHE.get(pnp_id) if pnp_id else None
+        if cached_hw is not None:
+            friendly = cached_hw["friendly"]
+            maker = cached_hw["maker"] or _text(row.get("Maker"))
+            bus = cached_hw["bus"]
+            device = cached_hw["device"]
+            function = cached_hw["function"]
+            location = cached_hw["location"]
+            bus_reported = cached_hw["bus_reported"]
+        else:
+            friendly = _text(row.get("Friendly"))
+            maker = _text(row.get("Maker"))
+            bus = _text(row.get("Bus"))
+            device = _text(row.get("Device"))
+            function = _text(row.get("Function"))
+            location = _text(row.get("Location"))
+            bus_reported = _text(row.get("BusReported"))
+            if pnp_id:
+                _PNP_CACHE[pnp_id] = {
+                    "friendly": friendly,
+                    "maker": maker,
+                    "bus": bus,
+                    "device": device,
+                    "function": function,
+                    "location": location,
+                    "bus_reported": bus_reported,
+                }
         description = row.get("Description") or ""
         kind = _kind(row.get("Media", ""), row.get("Physical", ""), description)
         phone = ""
         if kind != "wifi":
             phone = android_phone_from_windows(
                 row.get("Driver") or "",
-                row.get("Pnp") or "",
+                pnp_id,
                 description,
-                row.get("Maker") or "",
-                row.get("Friendly") or "",
+                maker,
+                friendly,
             )
         if phone and not kind:
             kind = "ethernet"
@@ -701,7 +933,7 @@ $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyCon
             "mac": (row.get("Mac") or "").lower(),
             "status": row.get("Status") or "",
             "description": description,
-            "friendly": row.get("Friendly") or "",
+            "friendly": friendly,
             "virtual": bool(row.get("Virtual")),
             "kind": kind,
             "ssid": radio.get("ssid") or "",
@@ -712,15 +944,15 @@ $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyCon
             "driver_file": _text(row.get("DriverFile")),
             "driver_version": _text(row.get("DriverVersion")),
             "driver_date": _text(row.get("DriverDate")),
-            "maker": _text(row.get("Maker")),
+            "maker": maker,
             "speed": _text(row.get("Speed")),
-            "bus": _text(row.get("Bus")),
-            "device": _text(row.get("Device")),
-            "function": _text(row.get("Function")),
-            "location": _text(row.get("Location")),
-            "bus_reported": _text(row.get("BusReported")),
-            "pnp": _text(row.get("Pnp")),
-            "advanced": _advanced(row.get("Advanced")),
+            "bus": bus,
+            "device": device,
+            "function": function,
+            "location": location,
+            "bus_reported": bus_reported,
+            "pnp": pnp_id,
+            "advanced": _advanced(row.get("Advanced")) if include_advanced else None,
             "radios": "",
         }
         hidden.append(item)
@@ -826,7 +1058,61 @@ def wan_text(snap, source_index):
     return label
 
 
+def _win32_neighbors(index):
+    api = _iphlp_structures()
+    ctypes = api["ctypes"]
+    iphlp = api["iphlp"]
+    table = ctypes.c_void_p()
+    if iphlp.GetIpNetTable2(0, ctypes.byref(table)) != 0 or not table.value:
+        return None
+    states = {
+        0: "Unreachable",
+        1: "Incomplete",
+        2: "Probe",
+        3: "Delay",
+        4: "Stale",
+        5: "Reachable",
+        6: "Permanent",
+    }
+    rows = []
+    try:
+        num = ctypes.c_ulong.from_address(table.value).value
+        row_type = api["MIB_IPNET_ROW2"]
+        sz = ctypes.sizeof(row_type)
+        base = table.value + 8
+        target = int(index)
+        for i in range(num):
+            row = row_type.from_address(base + i * sz)
+            if row.InterfaceIndex != target:
+                continue
+            fam = row.Address.si_family
+            if fam == socket.AF_INET:
+                ip_text = str(ipaddress.IPv4Address(bytes(row.Address.Ipv4.sin_addr)))
+            elif fam == socket.AF_INET6:
+                ip_text = str(ipaddress.IPv6Address(bytes(row.Address.Ipv6.sin6_addr)))
+            else:
+                continue
+            plen = min(int(row.PhysicalAddressLength), 32)
+            mac = ":".join(f"{b:02x}" for b in row.PhysicalAddress[:plen])
+            if mac in {"", "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"}:
+                continue
+            try:
+                mac = normalize_mac(mac)
+            except ShareError:
+                continue
+            rows.append({"ip": ip_text, "mac": mac, "state": states.get(int(row.State), "")})
+    finally:
+        iphlp.FreeMibTable(table)
+    return rows
+
+
 def neighbors(index):
+    try:
+        fast = _win32_neighbors(index)
+    except OSError:
+        fast = None
+    if fast is not None:
+        return fast
     data = run_ps(
         f"""
 @(Get-NetNeighbor -InterfaceIndex {int(index)} -ErrorAction SilentlyContinue | ForEach-Object {{
@@ -868,12 +1154,7 @@ def battery_line():
     status = Status()
     if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
         return ""
-    if status.flag == -128 or status.flag == 128 or status.percent in {0, 255}:
-        if status.flag == 128:
-            return ""
-    if status.percent == 255:
-        return ""
-    if status.flag == 128:
+    if status.percent == 255 or (status.flag & 0x80):
         return ""
     if status.ac == 1:
         word = "Charging" if status.percent < 100 else "Full"
@@ -915,14 +1196,43 @@ Set-NetIPInterface -InterfaceIndex {int(index)} -AddressFamily IPv6 -Dhcp Disabl
 
 
 def enable_forwarding(index, family):
-    family = "IPv4" if family == 4 else "IPv6"
+    family_name = "IPv4" if family == 4 else "IPv6"
     previous = run_ps(
-        f"(Get-NetIPInterface -InterfaceIndex {int(index)} -AddressFamily {family}).Forwarding"
-    )
-    run_ps(
-        f"Set-NetIPInterface -InterfaceIndex {int(index)} -AddressFamily {family} -Forwarding Enabled | Out-Null; 'ok'"
+        f"""
+$prev = (Get-NetIPInterface -InterfaceIndex {int(index)} -AddressFamily {family_name}).Forwarding
+Set-NetIPInterface -InterfaceIndex {int(index)} -AddressFamily {family_name} -Forwarding Enabled | Out-Null
+[string]$prev
+"""
     )
     return str(previous or "Disabled")
+
+
+def enable_forwarding_many(pairs):
+    """Enable forwarding for [(index, family), ...] in one PowerShell call."""
+    if not pairs:
+        return []
+    items = []
+    for index, family in pairs:
+        fam = "IPv4" if int(family) == 4 else "IPv6"
+        items.append(f"@{{ Index = {int(index)}; Family = '{fam}'; Num = {int(family)} }}")
+    joined = ", ".join(items)
+    raw = run_ps(
+        f"""
+@(foreach ($pair in @({joined})) {{
+  $prev = (Get-NetIPInterface -InterfaceIndex $pair.Index -AddressFamily $pair.Family).Forwarding
+  Set-NetIPInterface -InterfaceIndex $pair.Index -AddressFamily $pair.Family -Forwarding Enabled | Out-Null
+  [pscustomobject]@{{ Index = [int]$pair.Index; Family = [int]$pair.Num; Previous = [string]$prev }}
+}})
+"""
+    )
+    return [
+        {
+            "index": int(row.get("Index") or 0),
+            "family": int(row.get("Family") or 4),
+            "previous": str(row.get("Previous") or "Disabled"),
+        }
+        for row in as_list(raw)
+    ]
 
 
 def restore_forwarding(index, family, previous):
@@ -1038,24 +1348,26 @@ foreach ($conn in $share.EnumEveryConnection) {{
 
 def _start_win_nat(prefix):
     network = str(ipaddress.ip_interface(prefix).network)
-    existing = run_ps(
-        """
-@(Get-NetNat -ErrorAction SilentlyContinue | ForEach-Object {
-  [pscustomobject]@{ Name = [string]$_.Name; Prefix = [string]$_.InternalIPInterfaceAddressPrefix }
-})
+    result = run_ps(
+        f"""
+$class = Get-CimClass -Namespace root/StandardCimv2 -ClassName MSFT_NetNat -ErrorAction SilentlyContinue
+if (-not $class) {{
+  'missing'
+}} else {{
+  $existing = @(Get-NetNat -ErrorAction SilentlyContinue)
+  foreach ($row in $existing) {{
+    if ([string]$row.Name -eq 'Connectite') {{
+      Remove-NetNat -Name Connectite -Confirm:$false | Out-Null
+    }} else {{
+      throw ("Windows already has a NAT named " + ($(if ($row.Name) {{ $row.Name }} else {{ 'another share' }})) + ". Stop that share before starting Connectite.")
+    }}
+  }}
+  New-NetNat -Name Connectite -InternalIPInterfaceAddressPrefix '{network}' | Out-Null
+  'ok'
+}}
 """
     )
-    for row in as_list(existing):
-        if (row.get("Name") or "") == "Connectite":
-            run_ps("Remove-NetNat -Name Connectite -Confirm:$false | Out-Null; 'ok'")
-            continue
-        raise ShareError(
-            f"Windows already has a NAT named {row.get('Name') or 'another share'}. "
-            "Stop that share before starting Connectite."
-        )
-    run_ps(
-        f"New-NetNat -Name Connectite -InternalIPInterfaceAddressPrefix '{network}' | Out-Null; 'ok'"
-    )
+    return str(result or "").strip().lower() != "missing"
 
 
 def _start_connection_sharing(wan_index, lan_index):
@@ -1064,8 +1376,7 @@ def _start_connection_sharing(wan_index, lan_index):
 
 def start_nat(prefix, wan_index=0, lan_index=0, scope_ready=False):
     """Start NAT. Returns 'winnat' or 'ics', and any scope values to restore later."""
-    if _win_nat_ready():
-        _start_win_nat(prefix)
+    if _start_win_nat(prefix):
         return "winnat", {}
     problem = ics_prefix_error(prefix)
     if problem:
@@ -1088,7 +1399,7 @@ def start_nat(prefix, wan_index=0, lan_index=0, scope_ready=False):
     return "ics", previous
 
 
-def stop_nat(wan_index=0, lan_index=0):
+def stop_nat(wan_index=0, lan_index=0, nat_kind=""):
     run_ps(
         """
 try {
@@ -1103,7 +1414,7 @@ try {
 'ok'
 """
     )
-    if int(wan_index or 0) > 0 and int(lan_index or 0) > 0:
+    if nat_kind != "winnat" and int(wan_index or 0) > 0 and int(lan_index or 0) > 0:
         run_ps(connection_sharing_script(wan_index, lan_index, "stop"), timeout=90, sta=True)
 
 
@@ -1181,9 +1492,37 @@ Remove-NetRoute -DestinationPrefix '{prefix}' -InterfaceIndex {int(index)} -Conf
     )
 
 
+def _win32_ipv6_routes():
+    api = _iphlp_structures()
+    ctypes = api["ctypes"]
+    iphlp = api["iphlp"]
+    table = ctypes.c_void_p()
+    if iphlp.GetIpForwardTable2(socket.AF_INET6, ctypes.byref(table)) != 0 or not table.value:
+        return None
+    rows = []
+    try:
+        num = ctypes.c_ulong.from_address(table.value).value
+        row_type = api["MIB_IPFORWARD_ROW2"]
+        sz = ctypes.sizeof(row_type)
+        base = table.value + 8
+        for i in range(num):
+            row = row_type.from_address(base + i * sz)
+            addr = ipaddress.IPv6Address(bytes(row.DestinationPrefix.Prefix.Ipv6.sin6_addr))
+            plen = int(row.DestinationPrefix.PrefixLength)
+            rows.append({"Prefix": f"{addr}/{plen}", "Index": int(row.InterfaceIndex)})
+    finally:
+        iphlp.FreeMibTable(table)
+    return rows
+
+
 def ipv6_routes(lan_index):
-    data = run_ps(
-        """
+    try:
+        rows = _win32_ipv6_routes()
+    except OSError:
+        rows = None
+    if rows is None:
+        data = run_ps(
+            """
 @(Get-NetRoute -AddressFamily IPv6 -ErrorAction SilentlyContinue | ForEach-Object {
   [pscustomobject]@{
     Prefix = [string]$_.DestinationPrefix
@@ -1191,10 +1530,11 @@ def ipv6_routes(lan_index):
   }
 })
 """
-    )
+        )
+        rows = as_list(data)
     onlink = []
     delegated = []
-    for row in as_list(data):
+    for row in rows:
         try:
             net = ipaddress.ip_network(row.get("Prefix") or "", strict=False)
         except ValueError:
@@ -1570,6 +1910,18 @@ def address_ready(index, ip, attempts=10):
 
 
 def adapter_bytes(name):
+    try:
+        api = _iphlp_structures()
+        ctypes = api["ctypes"]
+        iphlp = api["iphlp"]
+        luid = ctypes.c_uint64()
+        if iphlp.ConvertInterfaceAliasToLuid(str(name), ctypes.byref(luid)) == 0:
+            row = api["MIB_IF_ROW2"]()
+            row.InterfaceLuid = luid.value
+            if iphlp.GetIfEntry2(ctypes.byref(row)) == 0:
+                return {"received": int(row.InOctets), "sent": int(row.OutOctets)}
+    except OSError:
+        pass
     alias = _alias(name)
     data = run_ps(
         f"""
@@ -1584,6 +1936,30 @@ $stats = Get-NetAdapterStatistics -Name '{alias}'
 
 def link_local(index):
     """The LAN adapter's IPv6 link-local address, without a zone id."""
+    try:
+        api = _iphlp_structures()
+        ctypes = api["ctypes"]
+        iphlp = api["iphlp"]
+        table = ctypes.c_void_p()
+        if iphlp.GetUnicastIpAddressTable(socket.AF_INET6, ctypes.byref(table)) == 0 and table.value:
+            try:
+                num = ctypes.c_ulong.from_address(table.value).value
+                row_type = api["MIB_UNICASTIPADDRESS_ROW"]
+                sz = ctypes.sizeof(row_type)
+                base = table.value + 8
+                target = int(index)
+                for i in range(num):
+                    row = row_type.from_address(base + i * sz)
+                    if row.InterfaceIndex != target:
+                        continue
+                    addr = ipaddress.IPv6Address(bytes(row.Address.Ipv6.sin6_addr))
+                    if addr.is_link_local:
+                        return str(addr)
+                return ""
+            finally:
+                iphlp.FreeMibTable(table)
+    except OSError:
+        pass
     try:
         data = run_ps(
             f"""
@@ -1637,29 +2013,52 @@ def restore_saved(state=None):
     errors = []
     index = int(state.get("lan_index") or 0)
     name = state.get("lan_name") or ""
+    nat_kind = str(state.get("nat") or "")
     try:
-        stop_nat(state.get("ics_wan_index") or 0, state.get("ics_lan_index") or 0)
+        stop_nat(state.get("ics_wan_index") or 0, state.get("ics_lan_index") or 0, nat_kind=nat_kind)
     except ShareError as exc:
         errors.append(str(exc))
-    try:
-        close_lan_firewall()
-    except ShareError as exc:
-        errors.append(str(exc))
+
+    ps_lines = [
+        "Get-NetFirewallRule -Group Connectite -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"
+    ]
     for route in state.get("pd_routes") or []:
-        try:
-            remove_prefix_route(index, route)
-        except ShareError as exc:
-            errors.append(str(exc))
+        text = str(ipaddress.ip_network(str(route), strict=False))
+        ps_lines.append(
+            f"Remove-NetRoute -DestinationPrefix '{text}' -InterfaceIndex {index} -Confirm:$false -ErrorAction SilentlyContinue | Out-Null"
+        )
     for row in state.get("forwarding") or []:
-        try:
-            restore_forwarding(row["index"], row["family"], row["previous"])
-        except ShareError as exc:
-            errors.append(str(exc))
+        fam = "IPv4" if int(row["family"]) == 4 else "IPv6"
+        val = "Enabled" if str(row["previous"]).lower() == "enabled" else "Disabled"
+        ps_lines.append(
+            f"Set-NetIPInterface -InterfaceIndex {int(row['index'])} -AddressFamily {fam} -Forwarding {val} -ErrorAction SilentlyContinue | Out-Null"
+        )
+    if index and name:
+        ps_lines.append(
+            f"Get-NetIPAddress -InterfaceIndex {index} -AddressFamily IPv4 -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue | Out-Null"
+        )
+        ipv6 = state.get("our_ipv6") or ""
+        if ipv6:
+            host = str(ipaddress.ip_address(ipv6.split("/")[0]))
+            ps_lines.append(
+                f"Remove-NetIPAddress -InterfaceIndex {index} -IPAddress '{host}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null"
+            )
+        ps_lines.append(
+            f"Set-NetIPInterface -InterfaceIndex {index} -AddressFamily IPv4 -Dhcp Enabled -Forwarding Disabled -ErrorAction SilentlyContinue | Out-Null"
+        )
+        ps_lines.append(
+            f"Set-DnsClientServerAddress -InterfaceIndex {index} -ResetServerAddresses -ErrorAction SilentlyContinue | Out-Null"
+        )
+    ps_lines.append("'ok'")
+    try:
+        run_ps("\n".join(ps_lines))
+    except ShareError as exc:
+        errors.append(str(exc))
     if index and name:
         try:
-            return_to_dhcp(index, name, state.get("our_ipv6") or "")
-        except ShareError as exc:
-            errors.append(str(exc))
+            _hidden(["ipconfig", "/renew", name], timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     mode = state.get("hotspot") or ""
     if mode == "hosted":
         stop_hosted()
