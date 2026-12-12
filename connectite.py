@@ -12,11 +12,9 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from netlogic import ShareError, load_settings
+from netlogic import APP_VERSION, ShareError, load_settings
 from service import engine_main, halt_engine, launch_detached, read_status, start_sharing, stop_sharing
 from winnet import is_admin, restore_saved, snapshot
-
-APP_VERSION = "v0.8.12"
 
 
 def cmd_check():

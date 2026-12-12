@@ -24,6 +24,30 @@ try {
         }
         Copy-Item $source (Join-Path $stage $name)
     }
+    $metaRoot = Join-Path $env:WINDIR "System32\WinMetadata"
+    $runtime = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.dll"
+    $foundation = Join-Path $metaRoot "Windows.Foundation.winmd"
+    $networking = Join-Path $metaRoot "Windows.Networking.winmd"
+    if ((Test-Path $runtime) -and (Test-Path $foundation) -and (Test-Path $networking)) {
+        $awaitCs = Join-Path $env:TEMP ("ConnectiteAwait-" + [guid]::NewGuid().ToString("N") + ".cs")
+        try {
+            $winnetText = Get-Content -LiteralPath (Join-Path $root "winnet.py") -Raw -Encoding UTF8
+            $start = $winnetText.IndexOf("using System;")
+            $end = $winnetText.IndexOf("'@", $start)
+            if ($start -lt 0 -or $end -le $start) {
+                throw "Could not extract ConnectiteAwait source from winnet.py."
+            }
+            $winnetText.Substring($start, $end - $start).TrimEnd() | Set-Content -LiteralPath $awaitCs -Encoding UTF8
+            $awaitDll = Join-Path $stage "ConnectiteAwait.dll"
+            & $csc /nologo /target:library "/out:$awaitDll" "/r:$runtime" "/r:$foundation" "/r:$networking" $awaitCs
+            if ($LASTEXITCODE -ne 0) {
+                throw "ConnectiteAwait.dll did not compile."
+            }
+        }
+        finally {
+            if (Test-Path $awaitCs) { Remove-Item $awaitCs -Force }
+        }
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip)
     $dist = Join-Path $root "dist"

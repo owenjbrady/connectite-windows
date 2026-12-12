@@ -129,8 +129,10 @@ def read_status():
         return None
 
 
-def ensure_token():
-    path = user_dir() / "token"
+def ensure_token(folder=None):
+    base = Path(folder) if folder else user_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    path = base / "token"
     try:
         token = path.read_text(encoding="utf-8").strip()
     except OSError:
@@ -252,7 +254,14 @@ def start_sharing(settings, path=None):
     if engine_listening():
         return send_command("start", timeout=90)
     previous = _status_bytes()
-    launch_detached(["--engine"])
+    extra = ["--engine"]
+    if path:
+        extra.extend(["--settings", str(Path(path))])
+    else:
+        from netlogic import settings_path
+
+        extra.extend(["--settings", str(settings_path())])
+    launch_detached(extra)
     return wait_for_status(previous=previous)
 
 
@@ -1457,7 +1466,8 @@ class EngineProcess:
     def _command(self, message):
         if not isinstance(message, dict):
             return {"ok": False, "error": "Connectite could not read that request."}
-        token = ensure_token()
+        token_dir = Path(self.settings_path).parent if self.settings_path else None
+        token = ensure_token(token_dir)
         given = str(message.get("token") or "")
         if not secrets.compare_digest(given, token):
             return {"ok": False, "error": "Connectite could not confirm this request."}

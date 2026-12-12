@@ -14,7 +14,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 /// <summary>
-/// One-click Connectite setup. Uses Python 3.15 or newer when Tk is present.
+/// One-click Connectite setup. Uses Python 3.11 or newer when Tk is present.
 /// Otherwise downloads the official Python 3.15.3 installer and installs it
 /// for the current user. Does not remove Python when Connectite is removed.
 /// </summary>
@@ -154,7 +154,7 @@ internal sealed class SetupForm : Form
 internal sealed class SetupJob
 {
     private const string PythonRelease = "3.15.3";
-    private static readonly Version Minimum = new Version(3, 15);
+    private static readonly Version Minimum = new Version(3, 11);
 
     private static readonly Dictionary<string, string> Hashes = new Dictionary<string, string>
     {

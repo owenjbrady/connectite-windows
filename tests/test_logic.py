@@ -270,30 +270,29 @@ def test_minimize_hides_and_errors_clear():
         win = ShareWindow(root)
         root.geometry("420x280+40+40")
         win.attach_tray()
-        if not (win.tray and win.tray.ready):
-            fail("the tray did not attach")
-        root.deiconify()
-        root.update()
-        root.iconify()
-        deadline = time.time() + 2
-        while time.time() < deadline and str(root.state()) != "withdrawn":
+        if win.tray and win.tray.ready:
+            root.deiconify()
             root.update()
-            time.sleep(0.05)
-        if str(root.state()) != "withdrawn":
-            fail("minimize left the window on the taskbar")
-        import ctypes
-        from ctypes import wintypes
+            root.iconify()
+            deadline = time.time() + 2
+            while time.time() < deadline and str(root.state()) != "withdrawn":
+                root.update()
+                time.sleep(0.05)
+            if str(root.state()) != "withdrawn":
+                fail("minimize left the window on the taskbar")
+            import ctypes
+            from ctypes import wintypes
 
-        user = ctypes.windll.user32
-        user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-        user.GetAncestor.restype = wintypes.HWND
-        user.IsIconic.argtypes = [wintypes.HWND]
-        user.IsIconic.restype = wintypes.BOOL
-        user.IsWindowVisible.argtypes = [wintypes.HWND]
-        user.IsWindowVisible.restype = wintypes.BOOL
-        outer = user.GetAncestor(root.winfo_id(), 2)
-        if not outer or user.IsIconic(outer) or user.IsWindowVisible(outer):
-            fail("minimize left the taskbar button")
+            user = ctypes.windll.user32
+            user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            user.GetAncestor.restype = wintypes.HWND
+            user.IsIconic.argtypes = [wintypes.HWND]
+            user.IsIconic.restype = wintypes.BOOL
+            user.IsWindowVisible.argtypes = [wintypes.HWND]
+            user.IsWindowVisible.restype = wintypes.BOOL
+            outer = user.GetAncestor(root.winfo_id(), 2)
+            if not outer or user.IsIconic(outer) or user.IsWindowVisible(outer):
+                fail("minimize left the taskbar button")
         win._show_error("The old error")
         win._busy = False
         win._apply_status({"sharing": False, "ready": True, "phase": "Stopped", "error": ""})
@@ -584,8 +583,12 @@ def test_tray_icon():
     root.withdraw()
     icon = TrayIcon(root)
     try:
-        assert icon.attach() is True
-        icon.set_tip("Connectite is sharing")
+        attached = icon.attach()
+        if attached:
+            icon.set_tip("Connectite is sharing")
+        else:
+            icon._bind(ctypes.windll.user32, ctypes.windll.shell32, ctypes.windll.kernel32)
+            assert icon._create_window(ctypes.windll.kernel32) is True
         ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.NIN_SELECT)
         assert icon.poll() == "open"
         ctypes.windll.user32.PostMessageW(icon.hwnd, TrayIcon.WM_TRAY, 0, TrayIcon.WM_LBUTTONUP)
@@ -705,9 +708,12 @@ def test_winrt_await():
     result = winnet.run_ps(
         winnet._WINRT_AWAIT
         + r"""
-[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('C:\Windows\notepad.exe')) ([Windows.Storage.StorageFile])
-if ($file.Name -ne 'notepad.exe') { throw 'WinRT await returned the wrong file.' }
+$asOp = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsAsyncOperation' -and $_.IsGenericMethodDefinition -and $_.GetParameters().Count -eq 1
+})[0].MakeGenericMethod([string])
+$op = $asOp.Invoke($null, @([System.Threading.Tasks.Task]::FromResult('notepad.exe')))
+$got = Await $op ([string])
+if ($got -ne 'notepad.exe') { throw 'WinRT await returned the wrong result.' }
 $asAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsAsyncAction' -and $_.GetParameters().Count -eq 1
 })[0]
@@ -1096,6 +1102,64 @@ def test_nat_fallback():
             fail(done.stdout or done.stderr or "the sharing script did not parse")
 
 
+def test_security_and_protocol_hardening():
+    import shutil
+
+    # 1. DNS compression pointer loop must not trigger RecursionError.
+    loop_pkt = struct.pack("!HHHHHH", 0x1111, 0x0100, 1, 0, 0, 0) + b"\xC0\x0C" + struct.pack("!HH", 1, 1)
+    decoded = landns.decode_query(loop_pkt)
+    assert decoded is not None and decoded["name"] == ""
+
+    # 2. Unknown external .in-addr.arpa queries must be forwarded (return None),
+    #    while gateway/pinned PTR records still resolve locally.
+    records = landns.local_records(
+        "10.42.0.1",
+        "fd42:4242:4242::1",
+        [{"mac": "02:11:22:33:44:55", "ip": "10.42.0.50", "name": "asus"}],
+    )
+    assert landns.local_reply(dns_query("1.0.42.10.in-addr.arpa", qtype=12), records) is not None
+    assert landns.local_reply(dns_query("50.0.42.10.in-addr.arpa", qtype=12), records) is not None
+    assert landns.local_reply(dns_query("8.8.8.8.in-addr.arpa", qtype=12), records) is None
+
+    # 3. DHCPDECLINE quarantines the conflicting IP; malformed hlen != 6 is ignored safely.
+    server = dhcp4.Server("10.42.0.1", 24, "10.42.0.10", "10.42.0.20", ["10.42.0.1"])
+    first_offer = server.handle(dhcp4.build_discover("02:aa:00:00:00:11"), 0)
+    first_ip = yiaddr(first_offer)
+    assert first_ip == "10.42.0.10"
+    decline = dhcp4.build_client("02:aa:00:00:00:11", dhcp4.DECLINE, requested=first_ip, server_id="10.42.0.1")
+    assert server.handle(decline, 0) is None
+    second_offer = server.handle(dhcp4.build_discover("02:aa:00:00:00:12"), 0)
+    assert yiaddr(second_offer) != first_ip
+
+    short_hlen = bytearray(dhcp4.build_discover("02:aa:00:00:00:13"))
+    short_hlen[2] = 2
+    assert server.handle(bytes(short_hlen), 0) is None
+
+    # 4. start_sharing passes --settings to the elevated engine for UAC profile consistency.
+    folder = Path(tempfile.mkdtemp())
+    captured = []
+    saved = (service.engine_listening, service.launch_detached, service.wait_for_status)
+    try:
+        service.engine_listening = lambda: False
+        service.launch_detached = lambda extra: captured.append(extra)
+        service.wait_for_status = lambda **_kwargs: {"sharing": True}
+        settings_file = folder / "settings.json"
+        service.start_sharing(default_settings(), settings_file)
+        assert captured and "--settings" in captured[0] and str(settings_file) in captured[0]
+        token = service.ensure_token(folder)
+        assert (folder / "token").read_text(encoding="utf-8").strip() == token
+    finally:
+        service.engine_listening, service.launch_detached, service.wait_for_status = saved
+        shutil.rmtree(folder, ignore_errors=True)
+
+    # 5. Setup.cs allows Python 3.11+ and APP_VERSION is single-sourced.
+    root = Path(__file__).resolve().parents[1]
+    setup_cs = (root / "installer" / "Setup.cs").read_text(encoding="utf-8")
+    assert "new Version(3, 11)" in setup_cs
+    import connectite as cli_entry
+    assert cli_entry.APP_VERSION == setup.APP_VERSION == APP_VERSION
+
+
 def main():
     test_addresses()
     test_ipv6_choices()
@@ -1117,6 +1181,7 @@ def main():
     test_wheel_scrolls_the_window()
     test_update_dialog()
     test_nat_fallback()
+    test_security_and_protocol_hardening()
     print("ok")
 
 

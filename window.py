@@ -19,6 +19,7 @@ import service
 import update
 from netlogic import (
     ADDRESS_PRESETS,
+    APP_VERSION,
     BAND_24,
     BAND_5,
     BAND_OPTIONS,
@@ -35,7 +36,6 @@ from netlogic import (
 from winnet import adapter_detail, adapter_menu, snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8.12"
 APP_AUTHOR = "Owen Brady"
 # Windows uses pythonw.exe's icon on the taskbar unless the process has its own id.
 APP_USER_MODEL_ID = "OwenBrady.Connectite.Windows"

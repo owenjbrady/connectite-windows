@@ -20,6 +20,7 @@ NAK = 6
 RELEASE = 7
 INFORM = 8
 LEASE_SECONDS = 7200
+CONFLICT_SECONDS = 300
 
 
 def _mac_bytes(text):
@@ -52,7 +53,9 @@ class Packet:
         self.ciaddr = str(ipaddress.IPv4Address(data[12:16]))
         self.giaddr = str(ipaddress.IPv4Address(data[24:28]))
         hlen = data[2]
-        self.chaddr = ":".join(f"{byte:02x}" for byte in data[28 : 28 + min(hlen, 6)])
+        if hlen != 6 or len(data) < 34:
+            return
+        self.chaddr = ":".join(f"{byte:02x}" for byte in data[28:34])
         self.options = {}
         index = 240
         while index < len(data):
@@ -65,10 +68,12 @@ class Packet:
             if index + 1 >= len(data):
                 break
             length = data[index + 1]
+            if index + 2 + length > len(data):
+                break
             payload = data[index + 2 : index + 2 + length]
             self.options[code] = payload
             index += 2 + length
-        self.ok = bool(self.chaddr) and 53 in self.options and self.options[53]
+        self.ok = bool(self.chaddr) and 53 in self.options and bool(self.options[53])
 
     @property
     def message_type(self):
@@ -115,6 +120,8 @@ def build_reply(request, yiaddr, server_ip, mask, router, dns, domain, ntp, mess
     options = bytearray()
 
     def add(code, payload):
+        if len(payload) > 255:
+            raise ValueError("DHCP option exceeds 255 bytes")
         options.extend(bytes([code, len(payload)]) + payload)
 
     add(53, bytes([message_type]))
@@ -131,7 +138,7 @@ def build_reply(request, yiaddr, server_ip, mask, router, dns, domain, ntp, mess
             packed = b"".join(socket_inet(addr) for addr in dns[:4])
             add(6, packed)
         if domain:
-            add(15, domain.encode("ascii"))
+            add(15, domain.encode("ascii", "ignore")[:255])
         if ntp:
             add(42, socket_inet(ntp))
     options.append(255)
@@ -180,6 +187,7 @@ class Server:
             self.reservations[mac] = {"ip": ip, "name": row.get("name") or ""}
             self.reserved_ips.add(ip)
         self.leases = {}
+        self.conflicts = {}
 
     def handle(self, data, ifindex=None):
         # ifindex 0 means Windows did not say which adapter. Treat that as unknown
@@ -205,9 +213,16 @@ class Server:
             return self._ack(packet, ip, ACK)
         if kind == INFORM:
             return build_reply(packet, "0.0.0.0", self.gateway, self.mask, self.gateway, self.dns, self.domain, self.ntp, ACK)
-        if kind in {RELEASE, DECLINE}:
+        if kind == RELEASE:
             lease = self.leases.get(packet.chaddr)
             if lease and packet.chaddr not in self.reservations:
+                self.leases.pop(packet.chaddr, None)
+            return None
+        if kind == DECLINE:
+            declined = packet.requested or self.leases.get(packet.chaddr, {}).get("ip", "")
+            if declined and declined != self.gateway:
+                self.conflicts[declined] = time.time() + CONFLICT_SECONDS
+            if packet.chaddr not in self.reservations:
                 self.leases.pop(packet.chaddr, None)
             return None
         return None
@@ -254,6 +269,8 @@ class Server:
         if not self._in_pool(text) and text not in {row["ip"] for row in self.reservations.values()}:
             return False
         now = time.time()
+        if self.conflicts.get(text, 0) > now:
+            return False
         for other, lease in self.leases.items():
             if other != mac and lease.get("ip") == text and lease.get("expires", 0) > now:
                 return False

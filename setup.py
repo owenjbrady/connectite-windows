@@ -22,7 +22,8 @@ import winreg
 from ctypes import wintypes
 from pathlib import Path
 
-APP_VERSION = "v0.8.12"
+from netlogic import APP_VERSION
+
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Connectite"
 FILES = (
     "connectite.py",
@@ -41,6 +42,7 @@ FILES = (
     "connectite.svg",
     "connectite.ico",
 )
+OPTIONAL_FILES = ("ConnectiteAwait.dll",)
 
 
 def install_dir():
@@ -300,9 +302,10 @@ def uninstall_script(folder: Path) -> str:
     location = str(folder)
     if "\n" in location or "\r" in location or '"' in location:
         raise SystemExit("The install folder path cannot be used.")
+    all_files = FILES + OPTIONAL_FILES
     deletes = "\n".join(
         f'If fso.FileExists(installDir & "\\{name}") Then fso.DeleteFile installDir & "\\{name}", True'
-        for name in FILES
+        for name in all_files
     )
     text = f"""Option Explicit
 Dim fso, shell, installDir, tempScript, quiet, go, answer, quote
@@ -338,7 +341,7 @@ If fso.FolderExists(installDir & "\\__pycache__") Then fso.DeleteFolder installD
 {deletes}
 Dim name, leftover
 leftover = False
-For Each name In Array({", ".join(f'"{name}"' for name in FILES)})
+For Each name In Array({", ".join(f'"{name}"' for name in all_files)})
   If fso.FileExists(installDir & "\\" & name) Then leftover = True
 Next
 If leftover Then
@@ -365,7 +368,7 @@ fso.DeleteFile tempScript, True
 
 def write_uninstall_key(folder):
     size = 0
-    for name in list(FILES) + ["uninstall.vbs"]:
+    for name in list(FILES) + list(OPTIONAL_FILES) + ["uninstall.vbs"]:
         path = folder / name
         if path.is_file():
             size += path.stat().st_size
@@ -428,6 +431,12 @@ def install():
         target = dest / name
         if source.resolve() != target.resolve():
             shutil.copy2(source, target)
+    for name in OPTIONAL_FILES:
+        source = root / name
+        if source.is_file():
+            target = dest / name
+            if source.resolve() != target.resolve():
+                shutil.copy2(source, target)
     pythonw = find_pythonw()
     (dest / "uninstall.vbs").write_text(uninstall_script(dest), encoding="utf-16")
     write_shortcuts(pythonw, dest / "connectite.pyw", dest)
@@ -455,7 +464,7 @@ def remove_install():
     leftovers = []
     if dest.exists():
         shutil.rmtree(dest / "__pycache__", ignore_errors=True)
-        for name in FILES:
+        for name in FILES + OPTIONAL_FILES:
             path = dest / name
             try:
                 path.unlink(missing_ok=True)

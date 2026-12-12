@@ -22,10 +22,11 @@ def _labels(name):
     return b"".join(parts) + b"\x00"
 
 
-def _read_name(data, offset):
+def _read_name(data, offset, seen=None, hops=0):
     labels = []
-    hops = 0
-    while offset < len(data) and hops < 16:
+    if seen is None:
+        seen = set()
+    while offset < len(data) and hops < 32:
         length = data[offset]
         if length == 0:
             return ".".join(labels), offset + 1
@@ -33,11 +34,18 @@ def _read_name(data, offset):
             if offset + 1 >= len(data):
                 break
             pointer = ((length & 0x3F) << 8) | data[offset + 1]
-            pointed, _next = _read_name(data, pointer)
+            if pointer in seen or pointer >= len(data):
+                break
+            seen.add(pointer)
+            pointed, _next = _read_name(data, pointer, seen, hops + 1)
             if pointed:
                 labels.append(pointed)
             return ".".join(labels), offset + 2
+        if length & 0xC0 != 0:
+            break
         offset += 1
+        if offset + length > len(data):
+            break
         labels.append(data[offset : offset + length].decode("ascii", "ignore"))
         offset += length
         hops += 1
@@ -95,7 +103,7 @@ def local_reply(query, records):
     name = decoded["name"]
     qtype = decoded["type"]
     owned = records.get(name)
-    if owned is None and not name.endswith(".lan") and not name.endswith(".in-addr.arpa"):
+    if owned is None and not name.endswith(".lan"):
         return None
     answers = []
     kinds = {"A": 1, "PTR": 12, "AAAA": 28}

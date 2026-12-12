@@ -1264,24 +1264,33 @@ def stop_hosted():
     _hidden(["netsh", "wlan", "set", "hostednetwork", "mode=disallow"])
 
 
+_PREBUILT_AWAIT_DLL = str(Path(__file__).resolve().with_name("ConnectiteAwait.dll")).replace("'", "''")
+
 # ConfigureAccessPointAsync returns IAsyncAction, not a tethering result.
 # Casting that object to IAsyncOperation fails on the computers that run the hotspot.
-_WINRT_AWAIT = r"""
+_WINRT_AWAIT = (
+    f"$prebuilt = '{_PREBUILT_AWAIT_DLL}'\n"
+    + r"""
 Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
-$framework = if ([Environment]::Is64BitProcess) { 'Framework64' } else { 'Framework' }
-$csc = Join-Path $env:WINDIR "Microsoft.NET\$framework\v4.0.30319\csc.exe"
-$runtime = Join-Path $env:WINDIR "Microsoft.NET\$framework\v4.0.30319\System.Runtime.dll"
-$metaRoot = Join-Path $env:WINDIR 'System32\WinMetadata'
-if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSystem) {
-  $metaRoot = Join-Path $env:WINDIR 'Sysnative\WinMetadata'
-}
-$foundation = Join-Path $metaRoot 'Windows.Foundation.winmd'
-$networking = Join-Path $metaRoot 'Windows.Networking.winmd'
-if (-not (Test-Path -LiteralPath $csc) -or -not (Test-Path -LiteralPath $foundation)) {
-  throw 'Windows could not prepare the hotspot helper.'
-}
-$dll = Join-Path $env:TEMP 'ConnectiteAwait.dll'
-$src = Join-Path $env:TEMP 'ConnectiteAwait.cs'
+if (Test-Path -LiteralPath $prebuilt) {
+  Add-Type -LiteralPath $prebuilt
+} else {
+  $framework = if ([Environment]::Is64BitProcess) { 'Framework64' } else { 'Framework' }
+  $csc = Join-Path $env:WINDIR "Microsoft.NET\$framework\v4.0.30319\csc.exe"
+  $runtime = Join-Path $env:WINDIR "Microsoft.NET\$framework\v4.0.30319\System.Runtime.dll"
+  $metaRoot = Join-Path $env:WINDIR 'System32\WinMetadata'
+  if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSystem) {
+    $metaRoot = Join-Path $env:WINDIR 'Sysnative\WinMetadata'
+  }
+  $foundation = Join-Path $metaRoot 'Windows.Foundation.winmd'
+  $networking = Join-Path $metaRoot 'Windows.Networking.winmd'
+  if (-not (Test-Path -LiteralPath $csc) -or -not (Test-Path -LiteralPath $foundation)) {
+    throw 'Windows could not prepare the hotspot helper.'
+  }
+  $work = Join-Path $env:TEMP ('ConnectiteAwait-' + [System.IO.Path]::GetRandomFileName())
+  New-Item -ItemType Directory -Path $work -Force | Out-Null
+  $dll = Join-Path $work 'ConnectiteAwait.dll'
+  $src = Join-Path $work 'ConnectiteAwait.cs'
 @'
 using System;
 using System.Threading;
@@ -1368,9 +1377,11 @@ public static class ConnectiteAwait
     }
 }
 '@ | Set-Content -LiteralPath $src -Encoding UTF8
-& $csc /nologo /target:library "/out:$dll" "/r:$runtime" "/r:$foundation" "/r:$networking" $src
-if ($LASTEXITCODE -ne 0) { throw 'Windows could not prepare the hotspot helper.' }
-Add-Type -Path $dll
+  & $csc /nologo /target:library "/out:$dll" "/r:$runtime" "/r:$foundation" "/r:$networking" $src
+  Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue
+  if ($LASTEXITCODE -ne 0) { throw 'Windows could not prepare the hotspot helper.' }
+  Add-Type -LiteralPath $dll
+}
 function Await($task, $type) {
   $method = [ConnectiteAwait].GetMethod('Wait').MakeGenericMethod($type)
   return $method.Invoke($null, @($task))
@@ -1384,6 +1395,7 @@ function AwaitHotspot($task) {
   return [ConnectiteAwait]::WaitHotspot($task)
 }
 """
+)
 
 
 def _await_script(action):

@@ -12,6 +12,7 @@ import os
 import re
 from pathlib import Path
 
+APP_VERSION = "v0.8.13"
 LOCAL_WAN = "none"
 LOCAL_IPV6 = "fd42:4242:4242::1/64"
 
