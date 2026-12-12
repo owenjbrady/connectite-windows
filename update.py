@@ -275,3 +275,4 @@ def _setup_log_line():
     if not lines:
         return ""
     return lines[-1][:240]
+
