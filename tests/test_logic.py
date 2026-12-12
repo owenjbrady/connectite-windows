@@ -49,7 +49,8 @@ from netlogic import (
     share_plan,
     wan_iface,
 )
-from window import ShareWindow, TrayIcon
+import window as window_module
+from window import APP_VERSION, ShareWindow, TrayIcon
 
 
 def fail(message):
@@ -325,6 +326,24 @@ def test_protocol_fields_grey():
         window._sync()
         assert window._target_id() == "ethernet:1"
         assert window.wifi.winfo_manager() == ""
+        window._apply_adapters({
+            "default_index": 8,
+            "adapters": [
+                {"kind": "ethernet", "index": 4, "name": "Office", "ssid": "", "ipv4": "", "phone": False},
+                {
+                    "kind": "ethernet",
+                    "index": 8,
+                    "name": "Ethernet",
+                    "ssid": "",
+                    "ipv4": "192.168.42.129",
+                    "phone": True,
+                    "phone_name": "Pixel 8",
+                },
+            ],
+        })
+        assert "ethernet:8" in window.source_ids
+        assert "ethernet:8" not in window.target_ids
+        assert "Android phone · Pixel 8 · 192.168.42.129" in window.source.cget("values")
     finally:
         root.destroy()
 
@@ -357,6 +376,66 @@ AwaitAction $action
     )
     if result != "ok":
         fail(result)
+
+
+def test_android_phone():
+    assert winnet.android_phone_name("rndis_host", "18d1", "Google", "Pixel 8") == "Pixel 8"
+    assert winnet.android_phone_name("cdc_ncm", "18d1", "Google", "Pixel 8") == "Pixel 8"
+    assert winnet.android_phone_name("cdc_ncm", "04e8", "samsung", "SAMSUNG_Android") == "SAMSUNG"
+    assert winnet.android_phone_name("rndis_host", "", "", "") == "Android phone"
+    assert winnet.android_phone_name("cdc_ncm", "1234", "Android", "Android") == "Android phone"
+    assert winnet.android_phone_name("cdc_ether", "0b95", "ASIX", "AX88179") == ""
+    assert winnet.android_phone_name("cdc_ncm", "0bda", "Realtek", "USB 10/100 LAN") == ""
+    assert winnet.android_phone_name("cdc_ether", "1111", "Acme", "USB Gigabit Ethernet") == ""
+    assert winnet.android_phone_name("cdc_ncm", "1234", "Acme", "Dock") == ""
+    assert winnet.android_phone_name("e1000e", "", "", "") == ""
+    pixel = winnet.android_phone_from_windows(
+        r"\SystemRoot\System32\drivers\usb8023.sys",
+        r"USB\VID_18D1&PID_4EE4\ABC",
+        "Remote NDIS Compatible Device",
+        "Microsoft",
+        "Pixel 8",
+    )
+    assert pixel == "Pixel 8"
+    generic = winnet.android_phone_from_windows(
+        r"\SystemRoot\System32\drivers\usb8023.sys",
+        r"USB\VID_04E8&PID_6864\ABC",
+        "Remote NDIS Compatible Device",
+        "Microsoft",
+        "Remote NDIS Compatible Device",
+    )
+    assert generic == "Android phone"
+    dongle = winnet.android_phone_from_windows(
+        r"\SystemRoot\System32\drivers\rtux64w10.sys",
+        r"USB\VID_0BDA&PID_8153\1",
+        "Realtek USB GbE Family Controller",
+        "Realtek",
+        "Realtek USB GbE Family Controller",
+    )
+    assert dongle == ""
+    wired = winnet.android_phone_from_windows(
+        r"\SystemRoot\system32\DRIVERS\e1d65x64.sys",
+        r"PCI\VEN_8086&DEV_15B8\1",
+        "Intel(R) Ethernet Connection",
+        "Intel",
+        "Intel(R) Ethernet Connection",
+    )
+    assert wired == ""
+    snap = {
+        "hidden": [
+            {
+                "index": 8,
+                "kind": "ethernet",
+                "name": "Ethernet",
+                "ssid": "",
+                "ipv4": "192.168.42.129",
+                "phone": True,
+                "phone_name": "Pixel 8",
+            }
+        ],
+        "routes": [{"index": 8, "gateway": "192.168.42.129"}],
+    }
+    assert winnet.wan_text(snap, 8) == "Android phone · Pixel 8 192.168.42.129 via 192.168.42.129"
 
 
 def test_update_release():
@@ -468,6 +547,98 @@ def test_installer_contract():
         assert "CREATE_NO_WINDOW" in inspect.getsource(function)
 
 
+def test_wheel_scrolls_the_window():
+    from tkinter import Listbox, Text, Toplevel, Tk
+
+    root = Tk()
+    root.withdraw()
+    try:
+        share = ShareWindow(root)
+        root.withdraw()
+        share.source["values"] = ("Alpha", "Beta", "Gamma")
+        share.source.current(0)
+        share.source.event_generate("<MouseWheel>", delta=-120)
+        root.update()
+        assert share.source.current() == 0
+        for index in range(30):
+            share.tree.insert("", "end", values=(f"Device {index}", "", ""))
+        share.tree.yview_moveto(0)
+        share.tree.event_generate("<MouseWheel>", delta=-120)
+        root.update()
+        assert share.tree.yview()[0] == 0
+        popdown = Toplevel(root, class_="ComboboxPopdown")
+        popdown.withdraw()
+        listed = Listbox(popdown)
+        for index in range(30):
+            listed.insert("end", str(index))
+        listed.yview_moveto(0)
+        listed.event_generate("<MouseWheel>", delta=-120)
+        root.update()
+        assert listed.yview()[0] == 0
+        share.canvas.configure(scrollregion=(0, 0, 10, 4000), yscrollincrement=40)
+        share.canvas.yview_moveto(0)
+        event = type("Wheel", (), {})()
+        event.widget = share.source
+        event.delta = -120
+        assert share._on_mousewheel(event) == "break"
+        assert share.canvas.yview()[0] > 0
+        event.widget = listed
+        before = share.canvas.yview()[0]
+        assert share._on_mousewheel(event) == "break"
+        assert share.canvas.yview()[0] > before
+        help_window = Toplevel(root)
+        help_window.withdraw()
+        text = Text(help_window, height=4)
+        text.insert("1.0", "line\n" * 80)
+        text.yview_moveto(0)
+        before = share.canvas.yview()[0]
+        event.widget = text
+        assert share._on_mousewheel(event) is None
+        assert share.canvas.yview()[0] == before
+        text.event_generate("<MouseWheel>", delta=-120)
+        root.update()
+        assert share.canvas.yview()[0] == before
+        assert "tk::MouseWheel" in root.bind_class("Text", "<MouseWheel>")
+        share._restore_wheel()
+        assert "ttk::combobox::Scroll" in root.bind_class("TCombobox", "<MouseWheel>")
+    finally:
+        root.destroy()
+
+
+def test_update_dialog():
+    from tkinter import Tk
+
+    root = Tk()
+    root.withdraw()
+    notes = []
+    errors = []
+    real_info = window_module.messagebox.showinfo
+    real_error = window_module.messagebox.showerror
+    real_mode = update.install_mode
+    try:
+        share = ShareWindow(root)
+        root.withdraw()
+        window_module.messagebox.showinfo = lambda title, text, **_kwargs: notes.append((title, text))
+        window_module.messagebox.showerror = lambda title, text, **_kwargs: errors.append((title, text))
+        update.install_mode = lambda *_args, **_kwargs: "source"
+        share._on_update()
+        assert notes and "source folder" in notes[-1][1]
+        assert share._updating is False
+        notes.clear()
+        share._update_checked("", APP_VERSION, "", "")
+        assert notes and "already the latest" in notes[-1][1]
+        assert share._busy is False
+        share._update_checked("Couldn't reach GitHub.", "", "", "")
+        assert errors and "Couldn't reach GitHub." in errors[-1][1]
+        share._update_installed("The update did not finish.")
+        assert any("did not finish" in text for _title, text in errors)
+    finally:
+        update.install_mode = real_mode
+        window_module.messagebox.showinfo = real_info
+        window_module.messagebox.showerror = real_error
+        root.destroy()
+
+
 def main():
     test_addresses()
     test_ipv6_choices()
@@ -477,8 +648,11 @@ def main():
     test_tray_icon()
     test_protocol_fields_grey()
     test_winrt_await()
+    test_android_phone()
     test_update_release()
     test_installer_contract()
+    test_wheel_scrolls_the_window()
+    test_update_dialog()
     print("ok")
 
 
