@@ -624,3 +624,4 @@ internal sealed class SetupJob
         public string Text;
     }
 }
+
