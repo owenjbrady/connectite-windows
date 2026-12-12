@@ -1,6 +1,6 @@
 # Connectite for Windows
 
-Connectite is an easy software router for Windows. This is v0.8.11, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can plug an Android phone in over USB, turn on USB tethering, and share that internet the same way. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
+Connectite is an easy software router for Windows. This is v0.8.12, and it's in beta. It shares your internet connection with other devices. You can take a phone hotspot over Wi-Fi and send it out through Ethernet to wired devices, such as another router. You can plug an Android phone in over USB, turn on USB tethering, and share that internet the same way. You can also take wired internet and make your own wireless network. It works on any Windows computer. You're only limited by the adapters connected to it.
 
 ## Install
 
@@ -28,7 +28,7 @@ For a phone, plug it in and turn on USB tethering. Connectite shows it as Androi
 
 The **LAN** is the network Connectite sets up for those devices. Use an Ethernet adapter, or have this computer broadcast Wi-Fi. This computer is the gateway. It hands out addresses, names like connectite.lan, and a status page, and it sends their internet traffic out the WAN.
 
-The lists name the chip, where it is plugged in, and the Windows name. Under each list you can see the driver and that adapter's advanced settings. That is how you tell two similar adapters apart.
+The lists name the chip, where it is plugged in, and the Windows name. Info under each list opens the driver and that adapter's advanced settings. That is how you tell two similar adapters apart.
 
 If you are feeding another router, plug the LAN adapter into that router's WAN port. The WAN and the LAN each need their own adapter. The WAN adapter stays on the network it is already on. The LAN adapter becomes the new network. The computer stays awake the whole time it is routing, even with the lid closed.
 
