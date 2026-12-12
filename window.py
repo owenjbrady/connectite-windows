@@ -35,8 +35,10 @@ from netlogic import (
 from winnet import adapter_detail, adapter_menu, snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8.11"
+APP_VERSION = "v0.8.12"
 APP_AUTHOR = "Owen Brady"
+# Windows uses pythonw.exe's icon on the taskbar unless the process has its own id.
+APP_USER_MODEL_ID = "OwenBrady.Connectite.Windows"
 _SHOW_MESSAGE_NAME = "Connectite.Show"
 
 
@@ -170,6 +172,17 @@ class _WNDCLASSW(ctypes.Structure):
         ("lpszMenuName", wintypes.LPCWSTR),
         ("lpszClassName", wintypes.LPCWSTR),
     ]
+
+
+def use_taskbar_icon():
+    """The taskbar would otherwise show the pythonw.exe icon."""
+    try:
+        shell32 = ctypes.windll.shell32
+        shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
+        shell32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.HRESULT
+        shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        return
 
 
 def _as_int(value):
@@ -464,7 +477,10 @@ class ShareWindow:
         self._iconic_job = None
         self._tray_job = None
         self.root.title(APP_NAME)
+        use_taskbar_icon()
+        self._taskbar_icons = None
         self._use_icon()
+        self.root.bind("<Map>", self._on_map_icon, add="+")
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.bind("<Unmap>", self._on_unmap)
         self.root.bind("<Configure>", self._on_root_configure)
@@ -563,6 +579,11 @@ class ShareWindow:
         finally:
             self._hiding = False
 
+    def _on_map_icon(self, event):
+        if getattr(event, "widget", None) is not self.root:
+            return
+        self._use_icon()
+
     def _use_icon(self):
         path = Path(__file__).resolve().parent / "connectite.ico"
         if not path.is_file():
@@ -570,7 +591,39 @@ class ShareWindow:
         try:
             self.root.iconbitmap(default=str(path))
         except Exception:
+            pass
+        self._paint_taskbar_icon(path)
+
+    def _paint_taskbar_icon(self, path):
+        """The taskbar reads the outer frame's big icon, not Tk's inner window."""
+        if not self._taskbar_icons:
+            user = ctypes.windll.user32
+            user.LoadImageW.argtypes = [
+                wintypes.HINSTANCE,
+                wintypes.LPCWSTR,
+                wintypes.UINT,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.UINT,
+            ]
+            user.LoadImageW.restype = wintypes.HICON
+            big = user.GetSystemMetrics(11) or 32
+            small = user.GetSystemMetrics(49) or 16
+            self._taskbar_icons = (
+                user.LoadImageW(None, str(path), 1, big, big, 0x10),
+                user.LoadImageW(None, str(path), 1, small, small, 0x10),
+            )
+        outer = self._outer_hwnd()
+        if not outer:
             return
+        user = ctypes.windll.user32
+        user.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user.SendMessageW.restype = ctypes.c_ssize_t
+        big, small = self._taskbar_icons
+        if big:
+            user.SendMessageW(outer, 0x0080, 1, _as_int(big))
+        if small:
+            user.SendMessageW(outer, 0x0080, 0, _as_int(small))
 
     def attach_tray(self):
         if self.tray and self.tray.ready:
@@ -771,15 +824,17 @@ class ShareWindow:
 
         self.source = self._combo("WAN")
         self.source.bind("<<ComboboxSelected>>", lambda _e: self._sync())
-        self.source_detail = self._detail_label()
-        self._hint(
+        self.source_info, self.source_detail = self._info_toggle()
+        self.source_info._before = self._hint(
             "The connection this computer already has. Ethernet, Wi-Fi, or an Android phone over USB. "
             "Devices on the LAN reach the internet through it."
         )
         self.target = self._combo("LAN")
         self.target.bind("<<ComboboxSelected>>", lambda _e: self._sync())
-        self.target_detail = self._detail_label()
-        self._hint("The network Connectite creates. Other devices use this Ethernet adapter, or join the Wi-Fi broadcast.")
+        self.target_info, self.target_detail = self._info_toggle()
+        self.target_info._before = self._hint(
+            "The network Connectite creates. Other devices use this Ethernet adapter, or join the Wi-Fi broadcast."
+        )
 
         self.wifi = ttk.LabelFrame(self.form, text="Broadcast network")
         self.wifi.pack(fill="x", padx=8, pady=6)
@@ -883,11 +938,27 @@ class ShareWindow:
         self._wrapping.append(label)
         return label
 
-    def _detail_label(self):
-        label = ttk.Label(self.form, text="Reading the adapters…", justify="left", wraplength=500)
-        label.pack(anchor="w", fill="x", padx=8, pady=(2, 0))
+    def _info_toggle(self):
+        button = ttk.Button(self.form, text="Info  ˅")
+        button.configure(command=lambda b=button: self._toggle_info(b))
+        button.pack(anchor="w", padx=8, pady=(2, 0))
+        button._shown = False
+        button._before = None
+        label = ttk.Label(self.form, justify="left", wraplength=500)
         self._wrapping.append(label)
-        return label
+        button._detail = label
+        return button, label
+
+    def _toggle_info(self, button):
+        label = button._detail
+        if button._shown:
+            label.pack_forget()
+            button._shown = False
+            button.configure(text="Info  ˅")
+            return
+        label.pack(anchor="w", fill="x", padx=8, pady=(2, 0), before=button._before)
+        button._shown = True
+        button.configure(text="Info  ˄")
 
     def _open_portrait(self):
         left, top, screen_w, screen_h = _monitor_work(self.root)
@@ -1630,6 +1701,7 @@ class ShareWindow:
 
 
 def main():
+    use_taskbar_icon()
     if _raise_existing():
         return
     root = Tk()
