@@ -35,7 +35,7 @@ from netlogic import (
 from winnet import snapshot
 
 APP_NAME = "Connectite for Windows"
-APP_VERSION = "v0.8.8"
+APP_VERSION = "v0.8.9"
 APP_AUTHOR = "Owen Brady"
 _SHOW_MESSAGE_NAME = "Connectite.Show"
 
@@ -558,10 +558,7 @@ class ShareWindow:
             self._remember()
         except (OSError, ShareError):
             pass
-        try:
-            self.root.unbind_all("<MouseWheel>")
-        except Exception:
-            pass
+        self._restore_wheel()
         self._drop_tray()
         self.root.destroy()
 
@@ -603,12 +600,14 @@ class ShareWindow:
         window_id = canvas.create_window((0, 0), window=self.form, anchor="nw")
         self.form.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window_id, width=e.width))
-        canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", lambda event: canvas.yview_scroll(int(-event.delta / 120), "units")))
-        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
         self.canvas = canvas
+        self._bind_wheel()
 
         self.source = self._combo("WAN")
-        self._hint("The connection this computer already has. Devices on the LAN reach the internet through it.")
+        self._hint(
+            "The connection this computer already has. Ethernet, Wi-Fi, or an Android phone over USB. "
+            "Devices on the LAN reach the internet through it."
+        )
         self.target = self._combo("LAN")
         self.target.bind("<<ComboboxSelected>>", lambda _e: self._sync())
         self._hint("The network Connectite creates. Other devices use this Ethernet adapter, or join the Wi-Fi broadcast.")
@@ -1115,7 +1114,12 @@ class ShareWindow:
             if item["kind"] not in {"ethernet", "wifi"}:
                 continue
             identity = f"{item['kind']}:{item['index']}"
-            if item["kind"] == "wifi":
+            if item.get("phone"):
+                source = "Android phone"
+                if item.get("phone_name"):
+                    source = f"{source} · {item['phone_name']}"
+                target = ""
+            elif item["kind"] == "wifi":
                 name = item["ssid"] or item["name"]
                 source = f"Wi-Fi · {name}"
                 target = f"Wi-Fi hotspot ({item['name']})"
@@ -1125,7 +1129,8 @@ class ShareWindow:
             if item.get("ipv4"):
                 source = f"{source} · {item['ipv4']}"
             sources.append((identity, source))
-            targets.append((identity, target))
+            if target:
+                targets.append((identity, target))
         self._fill_choice(self.source, sources, self._kept(self.source, self.source_ids, self.settings.get("source") or self._default_source(sources)))
         self.source_ids = [key for key, _label in sources]
         kept_target = self._kept(self.target, self.target_ids, self.settings.get("target") or self._default_target(targets))
@@ -1229,6 +1234,65 @@ class ShareWindow:
     def _show_note(self, message):
         self.message.configure(text=message, foreground="#1a1a1a")
 
+    def _tell(self, message, error=False):
+        if error:
+            self._show_error(message)
+            messagebox.showerror("Connectite", message, parent=self.root)
+        else:
+            self._show_note(message)
+            messagebox.showinfo("Connectite", message, parent=self.root)
+
+    def _bind_wheel(self):
+        # These class bindings run before bind_all. A combo would change
+        # its choice, and a dropdown list would scroll itself. Text is left
+        # alone so the Help window still scrolls.
+        self._wheel_saved = {}
+        for name in ("TCombobox", "TSpinbox", "Treeview", "Listbox", "TScrollbar", "Scrollbar"):
+            self._wheel_saved[name] = self.root.bind_class(name, "<MouseWheel>") or ""
+            self.root.bind_class(name, "<MouseWheel>", self._on_mousewheel)
+        self.root.bind_all("<MouseWheel>", self._on_mousewheel)
+        self.root.bind("<Destroy>", self._restore_wheel, add="+")
+
+    def _on_mousewheel(self, event):
+        if not self._wheel_is_main(event):
+            return
+        self.canvas.yview_scroll(int(-event.delta / 120), "units")
+        return "break"
+
+    def _wheel_is_main(self, event):
+        widget = getattr(event, "widget", None)
+        if widget is None:
+            return False
+        try:
+            top = widget.winfo_toplevel()
+        except Exception:
+            return False
+        if top == self.root:
+            return True
+        try:
+            # An open combo list is its own window. Scroll the main window anyway.
+            return top.winfo_class() == "ComboboxPopdown"
+        except Exception:
+            return False
+
+    def _restore_wheel(self, event=None):
+        if event is not None and getattr(event, "widget", None) is not self.root:
+            return
+        if getattr(self, "_wheel_restored", False):
+            return
+        self._wheel_restored = True
+        try:
+            self.root.unbind_all("<MouseWheel>")
+        except Exception:
+            pass
+        for name, script in getattr(self, "_wheel_saved", {}).items():
+            try:
+                self.root.unbind_class(name, "<MouseWheel>")
+                if script:
+                    self.root.bind_class(name, "<MouseWheel>", script)
+            except Exception:
+                pass
+
     def _help(self):
         path = Path(__file__).resolve().parent / "help.txt"
         try:
@@ -1256,7 +1320,7 @@ class ShareWindow:
             return
         self._show_window()
         if update.install_mode() != "installed":
-            self._show_note(
+            self._tell(
                 "This window is running from the source folder. Update works from the installed Connectite."
             )
             return
@@ -1287,11 +1351,11 @@ class ShareWindow:
             return
         if error:
             self._update_idle_done()
-            self._show_error(error)
+            self._tell(error, error=True)
             return
         if not update.version_is_newer(version, APP_VERSION):
             self._update_idle_done()
-            self._show_note(f"Connectite {APP_VERSION} is already the latest.")
+            self._tell(f"Connectite {APP_VERSION} is already the latest.")
             return
         if not messagebox.askokcancel(
             f"Update to Connectite {version}?",
@@ -1320,7 +1384,7 @@ class ShareWindow:
             return
         if error:
             self._update_idle_done()
-            self._show_error(error)
+            self._tell(error, error=True)
             return
         self._drop_tray()
         try:
@@ -1328,7 +1392,7 @@ class ShareWindow:
         except Exception as exc:
             self.attach_tray()
             self._update_idle_done()
-            self._show_error(str(exc))
+            self._tell(str(exc), error=True)
 
     def _update_idle_done(self):
         self._updating = False
