@@ -1,5 +1,5 @@
 Connectite for Windows
-v0.8.15 beta
+v0.8.16 beta
 Easy software router
 By Owen Brady
 
@@ -15,7 +15,7 @@ Choose No internet, local network only when the LAN should stand on its own. Dev
 
 The LAN is the network Connectite creates. Choose an Ethernet adapter, or a Wi-Fi adapter that Connectite will broadcast. Connectite is their gateway. It gives them addresses, and it sends their internet traffic out the WAN.
 
-The WAN and LAN lists show the chip, the bus or USB port, and the Windows name. Info under each list opens the driver and that adapter's advanced settings, so two adapters of the same kind stay easy to tell apart.
+The WAN and LAN lists show the chip, the bus or USB port, and the Windows name. Driver details and that adapter's advanced settings appear directly below each list in the main window, so two adapters of the same kind stay easy to tell apart.
 
 To feed another router, plug the LAN adapter into that router's WAN port. That router takes an address from Connectite and shares it onward.
 

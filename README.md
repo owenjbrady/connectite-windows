@@ -1,10 +1,10 @@
 # Connectite for Windows
 
-Connectite (`v0.8.15` beta) is a lightweight, zero-dependency software router for Windows 10 and Windows 11. Pair any upstream **WAN**—Ethernet, Wi-Fi, a USB-tethered Android phone, or no internet at all—with an Ethernet or Wi-Fi **LAN**, and Connectite handles IPv4/IPv6 addressing, DHCPv4/DHCPv6, prefix delegation, local `.lan` DNS, NTP, NAT, and a live status page across whichever adapters you have connected.
+Connectite (`v0.8.16` beta) is a lightweight, zero-dependency software router for Windows 10 and Windows 11. Pair any upstream **WAN**—Ethernet, Wi-Fi, a USB-tethered Android phone, or no internet at all—with an Ethernet or Wi-Fi **LAN**, and Connectite handles IPv4/IPv6 addressing, DHCPv4/DHCPv6, prefix delegation, local `.lan` DNS, NTP, NAT, and a live status page across whichever adapters you have connected.
 
 ## Download & Install
 
-Download [Connectite-Setup.exe](https://github.com/owenjbrady/connectite-windows/releases/download/v0.8.15/Connectite-Setup.exe) and run it, or build the setup executable from source:
+Download [Connectite-Setup.exe](https://github.com/owenjbrady/connectite-windows/releases/download/v0.8.16/Connectite-Setup.exe) and run it, or build the setup executable from source:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build.ps1
@@ -23,7 +23,7 @@ Running `dist\Connectite-Setup.exe` installs Connectite per-user under `%LOCALAP
 1. **Pick a WAN (Upstream)**: Choose your existing internet connection—Ethernet, Wi-Fi, a USB-tethered Android phone, or **No internet** for an isolated local network.
    - **Android USB tethering**: Connect your phone over USB and enable USB tethering on the handset. Connectite displays it as `Android phone` (with the device model when Windows exposes one) and keeps it strictly as an upstream WAN option.
 2. **Pick a LAN (Downstream)**: Choose any Ethernet adapter or Wi-Fi adapter to host the new network. This computer acts as the gateway, assigning addresses, resolving local names such as `connectite.lan`, serving a status page, and forwarding traffic out the WAN.
-   - Adapter lists include the chipset, bus/port location, and Windows interface name; click **Info** beneath either list to inspect driver and advanced adapter details when distinguishing similar hardware.
+   - Adapter lists include the chipset, bus/port location, and Windows interface name; driver details and advanced adapter settings appear directly beneath each list in the main window when distinguishing similar hardware.
    - **Feeding another router**: Connect your LAN Ethernet adapter to the downstream router's WAN port. Keep WAN and LAN on separate adapters. Connectite prevents the machine from sleeping while routing—even when a laptop lid is closed.
    - **Local-only mode**: Without a WAN, connected devices can still communicate with this computer and one another on the private LAN.
 3. **Approve elevation & share**: Windows prompts for administrator approval when starting or stopping a share because Connectite configures IP addresses, firewall rules, NAT, and privileged DHCP/DNS/HTTP sockets.

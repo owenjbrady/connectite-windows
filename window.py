@@ -33,7 +33,7 @@ from netlogic import (
     normalize_reservations,
     save_settings,
 )
-from winnet import adapter_advanced, adapter_detail, adapter_menu, snapshot
+from winnet import adapter_detail, adapter_menu, snapshot
 
 APP_NAME = "Connectite for Windows"
 APP_AUTHOR = "Owen Brady"
@@ -824,17 +824,17 @@ class ShareWindow:
 
         self.source = self._combo("WAN")
         self.source.bind("<<ComboboxSelected>>", lambda _e: self._sync())
-        self.source_info, self.source_detail = self._info_toggle()
-        self.source_info._before = self._hint(
+        self._hint(
             "The connection this computer already has. Ethernet, Wi-Fi, or an Android phone over USB. "
             "Devices on the LAN reach the internet through it."
         )
+        self.source_detail = self._detail_box()
         self.target = self._combo("LAN")
         self.target.bind("<<ComboboxSelected>>", lambda _e: self._sync())
-        self.target_info, self.target_detail = self._info_toggle()
-        self.target_info._before = self._hint(
+        self._hint(
             "The network Connectite creates. Other devices use this Ethernet adapter, or join the Wi-Fi broadcast."
         )
+        self.target_detail = self._detail_box()
 
         self.wifi = ttk.LabelFrame(self.form, text="Broadcast network")
         self.wifi.pack(fill="x", padx=8, pady=6)
@@ -938,27 +938,11 @@ class ShareWindow:
         self._wrapping.append(label)
         return label
 
-    def _info_toggle(self):
-        button = ttk.Button(self.form, text="Info  ˅")
-        button.configure(command=lambda b=button: self._toggle_info(b))
-        button.pack(anchor="w", padx=8, pady=(2, 0))
-        button._shown = False
-        button._before = None
+    def _detail_box(self):
         label = ttk.Label(self.form, justify="left", wraplength=500)
+        label.pack(anchor="w", fill="x", padx=16, pady=(2, 4))
         self._wrapping.append(label)
-        button._detail = label
-        return button, label
-
-    def _toggle_info(self, button):
-        label = button._detail
-        if button._shown:
-            label.pack_forget()
-            button._shown = False
-            button.configure(text="Info  ˅")
-            return
-        label.pack(anchor="w", fill="x", padx=8, pady=(2, 0), before=button._before)
-        button._shown = True
-        button.configure(text="Info  ˄")
+        return label
 
     def _open_portrait(self):
         left, top, screen_w, screen_h = _monitor_work(self.root)
@@ -1373,8 +1357,6 @@ class ShareWindow:
         item = self._adapter_rows.get(identity)
         if not item:
             return ""
-        if item.get("advanced") is None and item.get("name"):
-            item["advanced"] = adapter_advanced(item["name"])
         return adapter_detail(item)
 
     def _show_adapter_details(self):
@@ -1406,24 +1388,32 @@ class ShareWindow:
             sources.append((identity, source))
             if target:
                 targets.append((identity, target))
-        self._fill_choice(self.source, sources, self._kept(self.source, self.source_ids, self.settings.get("source") or self._default_source(sources)))
+        source_keys = {key for key, _label in sources}
+        target_keys = {key for key, _label in targets}
+        saved_source = self.settings.get("source") or ""
+        default_source = saved_source if saved_source in source_keys else self._default_source(sources)
+        self._fill_choice(self.source, sources, self._kept(self.source, self.source_ids, source_keys, default_source))
         self.source_ids = [key for key, _label in sources]
-        kept_target = self._kept(self.target, self.target_ids, self.settings.get("target") or self._default_target(targets))
+        saved_target = self.settings.get("target") or ""
+        default_target = saved_target if saved_target in target_keys else self._default_target(targets)
+        kept_target = self._kept(self.target, self.target_ids, target_keys, default_target)
         self._fill_choice(self.target, targets, kept_target)
         self.target_ids = [key for key, _label in targets]
         self._sync()
 
-    def _kept(self, box, ids, fallback):
+    def _kept(self, box, ids, valid_keys, fallback):
         index = box.current()
-        if ids and 0 <= index < len(ids):
+        if ids and 0 <= index < len(ids) and ids[index] in valid_keys:
             return ids[index]
         return fallback
 
     def _default_source(self, sources):
-        wanted = f"ethernet:{self.default_index}" if self.default_index else ""
-        keys = [key for key, _label in sources]
-        if wanted in keys:
-            return wanted
+        if self.default_index:
+            keys = [key for key, _label in sources]
+            for prefix in ("ethernet", "wifi"):
+                wanted = f"{prefix}:{self.default_index}"
+                if wanted in keys:
+                    return wanted
         return "none"
 
     def _default_target(self, targets):

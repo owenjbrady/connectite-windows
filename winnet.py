@@ -226,6 +226,8 @@ def _iphlp_structures():
     iphlp.ConvertInterfaceAliasToLuid.restype = wintypes.ULONG
     iphlp.GetIfEntry2.argtypes = [ctypes.POINTER(MIB_IF_ROW2)]
     iphlp.GetIfEntry2.restype = wintypes.ULONG
+    iphlp.GetIfTable2.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+    iphlp.GetIfTable2.restype = wintypes.ULONG
     iphlp.GetIpNetTable2.argtypes = [wintypes.USHORT, ctypes.POINTER(ctypes.c_void_p)]
     iphlp.GetIpNetTable2.restype = wintypes.ULONG
     iphlp.GetIpForwardTable2.argtypes = [wintypes.USHORT, ctypes.POINTER(ctypes.c_void_p)]
@@ -457,13 +459,13 @@ def android_phone_from_windows(driver, pnp, description, manufacturer, friendly=
     )
 
 
-def _kind(media, physical, description):
+def _kind(media, physical, description, if_type=0):
     blob = f"{media} {physical} {description}".lower()
     if any(word in blob for word in HIDE):
         return ""
-    if "802.11" in blob or "wireless lan" in blob or "wi-fi" in blob or "wifi" in blob:
+    if int(if_type or 0) == 71 or "802.11" in blob or "wireless lan" in blob or "wi-fi" in blob or "wifi" in blob or "wlan" in blob or "wireless" in blob:
         return "wifi"
-    if "802.3" in blob or "ethernet" in blob:
+    if int(if_type or 0) == 6 or "802.3" in blob or "ethernet" in blob:
         return "ethernet"
     return ""
 
@@ -769,8 +771,538 @@ def adapter_advanced(name):
     return _advanced(raw)
 
 
+def _clean_reg_text(value):
+    text = _text(value)
+    if text.startswith("@") and ";" in text:
+        text = text.rsplit(";", 1)[-1].strip()
+    return text
+
+
+def _format_link_speed(bps):
+    try:
+        speed = int(bps or 0)
+    except (TypeError, ValueError):
+        return ""
+    if speed <= 0 or speed >= (1 << 62):
+        return ""
+    if speed >= 1_000_000_000 and speed % 1_000_000_000 == 0:
+        return f"{speed // 1_000_000_000} Gbps"
+    if speed >= 1_000_000:
+        mbps = speed / 1_000_000
+        return f"{int(mbps)} Mbps" if mbps.is_integer() else f"{mbps:.1f} Mbps"
+    if speed >= 1_000:
+        return f"{speed // 1_000} Kbps"
+    return f"{speed} bps"
+
+
+def _reg_advanced(sk):
+    rows = []
+    try:
+        with winreg.OpenKey(sk, r"Ndi\params") as pk:
+            i = 0
+            while len(rows) < 64:
+                try:
+                    param = winreg.EnumKey(pk, i)
+                except OSError:
+                    break
+                i += 1
+                try:
+                    cur = _text(winreg.QueryValueEx(sk, param)[0])
+                except OSError:
+                    cur = ""
+                if not cur:
+                    continue
+                try:
+                    with winreg.OpenKey(pk, param) as psk:
+                        try:
+                            desc = _text(winreg.QueryValueEx(psk, "ParamDesc")[0]) or param
+                        except OSError:
+                            desc = param
+                        display = cur
+                        try:
+                            with winreg.OpenKey(psk, "Enum") as esk:
+                                display = _text(winreg.QueryValueEx(esk, cur)[0]) or cur
+                        except OSError:
+                            pass
+                except OSError:
+                    continue
+                rows.append({"name": desc, "value": display[:160]})
+    except OSError:
+        return []
+    return rows
+
+
+def _reg_nic_map():
+    key_path = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}"
+    by_guid = {}
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path)
+    except OSError:
+        return by_guid
+    with root:
+        i = 0
+        while True:
+            try:
+                sub = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            i += 1
+            if not sub.isdigit():
+                continue
+            try:
+                sk = winreg.OpenKey(root, sub)
+            except OSError:
+                continue
+            with sk:
+                try:
+                    guid = _text(winreg.QueryValueEx(sk, "NetCfgInstanceId")[0]).upper()
+                except OSError:
+                    continue
+                if not guid:
+                    continue
+                def _q(name):
+                    try:
+                        return _text(winreg.QueryValueEx(sk, name)[0])
+                    except OSError:
+                        return ""
+                pnp = _q("DeviceInstanceID")
+                driver_desc = _q("DriverDesc")
+                driver_ver = _q("DriverVersion")
+                driver_date = _q("DriverDate")
+                if re.fullmatch(r"\d{1,2}-\d{1,2}-\d{4}", driver_date):
+                    mm, dd, yyyy = driver_date.split("-")
+                    driver_date = f"{yyyy}-{int(mm):02d}-{int(dd):02d}"
+                maker = _clean_reg_text(_q("ProviderName"))
+                inf = _q("InfPath")
+                try:
+                    characteristics = int(winreg.QueryValueEx(sk, "Characteristics")[0])
+                except OSError:
+                    characteristics = 0
+                friendly = ""
+                location = ""
+                bus = ""
+                device = ""
+                function = ""
+                if pnp:
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\\" + pnp) as ek:
+                            try:
+                                friendly = _clean_reg_text(winreg.QueryValueEx(ek, "FriendlyName")[0])
+                            except OSError:
+                                pass
+                            try:
+                                mfg = _clean_reg_text(winreg.QueryValueEx(ek, "Mfg")[0])
+                                if mfg:
+                                    maker = mfg
+                            except OSError:
+                                pass
+                            try:
+                                location = _text(winreg.QueryValueEx(ek, "LocationInformation")[0])
+                            except OSError:
+                                pass
+                    except OSError:
+                        pass
+                pci_match = re.search(r"\((\d+),(\d+),(\d+)\)\s*$", location)
+                if pci_match:
+                    bus, device, function = pci_match.group(1), pci_match.group(2), pci_match.group(3)
+                virtual = bool(characteristics & 0x1) or pnp.upper().startswith(("ROOT\\", "SWD\\", "VMBUS\\", "{5D624F94-"))
+                by_guid[guid] = {
+                    "pnp": pnp,
+                    "description": driver_desc,
+                    "driver_version": driver_ver,
+                    "driver_date": driver_date,
+                    "driver_file": inf,
+                    "maker": maker,
+                    "friendly": friendly,
+                    "location": location,
+                    "bus": bus,
+                    "device": device,
+                    "function": function,
+                    "virtual": virtual,
+                    "advanced": _reg_advanced(sk),
+                }
+    return by_guid
+
+
+def _win32_wlan_info():
+    """Return {GUID_UPPER: {'ssid': ..., 'profile': ...}} via wlanapi.dll, or None."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        wlan = ctypes.WinDLL("wlanapi")
+
+        class GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.ULONG),
+                ("Data2", wintypes.USHORT),
+                ("Data3", wintypes.USHORT),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+            def as_str(self):
+                tail = "".join(f"{b:02X}" for b in self.Data4)
+                return f"{{{self.Data1:08X}-{self.Data2:04X}-{self.Data3:04X}-{tail[:4]}-{tail[4:]}}}"
+
+        class WLAN_INTERFACE_INFO(ctypes.Structure):
+            _fields_ = [
+                ("InterfaceGuid", GUID),
+                ("strInterfaceDescription", ctypes.c_wchar * 256),
+                ("isState", ctypes.c_int),
+            ]
+
+        class DOT11_SSID(ctypes.Structure):
+            _fields_ = [("uSSIDLength", wintypes.ULONG), ("ucSSID", ctypes.c_ubyte * 32)]
+
+        class WLAN_ASSOCIATION_ATTRIBUTES(ctypes.Structure):
+            _fields_ = [
+                ("dot11Ssid", DOT11_SSID),
+                ("dot11BssType", ctypes.c_int),
+                ("dot11Bssid", ctypes.c_ubyte * 6),
+                ("dot11PhyType", ctypes.c_int),
+                ("uDot11PhyIndex", wintypes.ULONG),
+                ("wlanSignalQuality", wintypes.ULONG),
+                ("ulRxRate", wintypes.ULONG),
+                ("ulTxRate", wintypes.ULONG),
+            ]
+
+        class WLAN_CONNECTION_ATTRIBUTES(ctypes.Structure):
+            _fields_ = [
+                ("isState", ctypes.c_int),
+                ("wlanConnectionMode", ctypes.c_int),
+                ("strProfileName", ctypes.c_wchar * 256),
+                ("wlanAssociationAttributes", WLAN_ASSOCIATION_ATTRIBUTES),
+            ]
+
+        wlan.WlanOpenHandle.argtypes = [wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.HANDLE)]
+        wlan.WlanOpenHandle.restype = wintypes.DWORD
+        wlan.WlanCloseHandle.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        wlan.WlanCloseHandle.restype = wintypes.DWORD
+        wlan.WlanEnumInterfaces.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        wlan.WlanEnumInterfaces.restype = wintypes.DWORD
+        wlan.WlanQueryInterface.argtypes = [wintypes.HANDLE, ctypes.POINTER(GUID), ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+        wlan.WlanQueryInterface.restype = wintypes.DWORD
+        wlan.WlanFreeMemory.argtypes = [ctypes.c_void_p]
+        wlan.WlanFreeMemory.restype = None
+
+        neg = wintypes.DWORD()
+        handle = wintypes.HANDLE()
+        if wlan.WlanOpenHandle(2, None, ctypes.byref(neg), ctypes.byref(handle)) != 0:
+            return None
+        found = {}
+        try:
+            list_ptr = ctypes.c_void_p()
+            if wlan.WlanEnumInterfaces(handle, None, ctypes.byref(list_ptr)) != 0 or not list_ptr.value:
+                return found
+            try:
+                count = wintypes.DWORD.from_address(list_ptr.value).value
+                base = list_ptr.value + 8
+                sz = ctypes.sizeof(WLAN_INTERFACE_INFO)
+                for i in range(count):
+                    info = WLAN_INTERFACE_INFO.from_address(base + i * sz)
+                    guid_str = info.InterfaceGuid.as_str()
+                    ssid = ""
+                    profile = ""
+                    if info.isState == 1:
+                        data_size = wintypes.DWORD()
+                        data_ptr = ctypes.c_void_p()
+                        if (
+                            wlan.WlanQueryInterface(
+                                handle,
+                                ctypes.byref(info.InterfaceGuid),
+                                7,
+                                None,
+                                ctypes.byref(data_size),
+                                ctypes.byref(data_ptr),
+                                None,
+                            )
+                            == 0
+                            and data_ptr.value
+                        ):
+                            try:
+                                conn = WLAN_CONNECTION_ATTRIBUTES.from_address(data_ptr.value)
+                                profile = _text(conn.strProfileName)
+                                slen = min(int(conn.wlanAssociationAttributes.dot11Ssid.uSSIDLength), 32)
+                                raw_ssid = bytes(conn.wlanAssociationAttributes.dot11Ssid.ucSSID[:slen])
+                                ssid = raw_ssid.decode("utf-8", "replace").strip("\x00").strip()
+                            finally:
+                                wlan.WlanFreeMemory(data_ptr)
+                    found[guid_str] = {"ssid": ssid, "profile": profile}
+            finally:
+                wlan.WlanFreeMemory(list_ptr)
+        finally:
+            wlan.WlanCloseHandle(handle, None)
+        return found
+    except OSError:
+        return None
+
+
+def _win32_snapshot():
+    api = _iphlp_structures()
+    ctypes = api["ctypes"]
+    wintypes = ctypes.wintypes
+    iphlp = api["iphlp"]
+
+    class SOCKET_ADDRESS(ctypes.Structure):
+        _fields_ = [("lpSockaddr", ctypes.c_void_p), ("iSockaddrLength", ctypes.c_int)]
+
+    class IP_ADAPTER_UNICAST_ADDRESS(ctypes.Structure):
+        pass
+
+    IP_ADAPTER_UNICAST_ADDRESS._fields_ = [
+        ("Length", wintypes.ULONG),
+        ("Flags", wintypes.DWORD),
+        ("Next", ctypes.POINTER(IP_ADAPTER_UNICAST_ADDRESS)),
+        ("Address", SOCKET_ADDRESS),
+        ("PrefixOrigin", ctypes.c_int),
+        ("SuffixOrigin", ctypes.c_int),
+        ("DadState", ctypes.c_int),
+        ("ValidLifetime", wintypes.ULONG),
+        ("PreferredLifetime", wintypes.ULONG),
+        ("LeaseLifetime", wintypes.ULONG),
+        ("OnLinkPrefixLength", ctypes.c_uint8),
+    ]
+
+    class IP_ADAPTER_DNS_SERVER_ADDRESS(ctypes.Structure):
+        pass
+
+    IP_ADAPTER_DNS_SERVER_ADDRESS._fields_ = [
+        ("Length", wintypes.ULONG),
+        ("Reserved", wintypes.DWORD),
+        ("Next", ctypes.POINTER(IP_ADAPTER_DNS_SERVER_ADDRESS)),
+        ("Address", SOCKET_ADDRESS),
+    ]
+
+    class IP_ADAPTER_ADDRESSES(ctypes.Structure):
+        pass
+
+    IP_ADAPTER_ADDRESSES._fields_ = [
+        ("Length", wintypes.ULONG),
+        ("IfIndex", wintypes.DWORD),
+        ("Next", ctypes.POINTER(IP_ADAPTER_ADDRESSES)),
+        ("AdapterName", ctypes.c_char_p),
+        ("FirstUnicastAddress", ctypes.POINTER(IP_ADAPTER_UNICAST_ADDRESS)),
+        ("FirstAnycastAddress", ctypes.c_void_p),
+        ("FirstMulticastAddress", ctypes.c_void_p),
+        ("FirstDnsServerAddress", ctypes.POINTER(IP_ADAPTER_DNS_SERVER_ADDRESS)),
+        ("DnsSuffix", wintypes.LPWSTR),
+        ("Description", wintypes.LPWSTR),
+        ("FriendlyName", wintypes.LPWSTR),
+        ("PhysicalAddress", ctypes.c_ubyte * 8),
+        ("PhysicalAddressLength", wintypes.DWORD),
+        ("Flags", wintypes.DWORD),
+        ("Mtu", wintypes.DWORD),
+        ("IfType", wintypes.DWORD),
+        ("OperStatus", ctypes.c_int),
+        ("Ipv6IfIndex", wintypes.DWORD),
+        ("ZoneIndices", wintypes.DWORD * 16),
+        ("FirstPrefix", ctypes.c_void_p),
+        ("TransmitLinkSpeed", ctypes.c_uint64),
+        ("ReceiveLinkSpeed", ctypes.c_uint64),
+    ]
+
+    class SOCKADDR_IN(ctypes.Structure):
+        _fields_ = [
+            ("sin_family", wintypes.USHORT),
+            ("sin_port", wintypes.USHORT),
+            ("sin_addr", ctypes.c_ubyte * 4),
+            ("sin_zero", ctypes.c_ubyte * 8),
+        ]
+
+    size = wintypes.ULONG(0)
+    flags = 0x10 | 0x80 | 0x100
+    iphlp.GetAdaptersAddresses(socket.AF_INET, flags, None, None, ctypes.byref(size))
+    if not size.value:
+        return None
+    buf = ctypes.create_string_buffer(size.value)
+    if iphlp.GetAdaptersAddresses(socket.AF_INET, flags, None, buf, ctypes.byref(size)) != 0:
+        return None
+
+    nic_map = _reg_nic_map()
+    admin_down = set()
+    if_tbl = ctypes.c_void_p()
+    if iphlp.GetIfTable2(ctypes.byref(if_tbl)) == 0 and if_tbl.value:
+        try:
+            num = ctypes.c_ulong.from_address(if_tbl.value).value
+            row_type = api["MIB_IF_ROW2"]
+            sz = ctypes.sizeof(row_type)
+            base = if_tbl.value + 8
+            for i in range(num):
+                r = row_type.from_address(base + i * sz)
+                if int(r.AdminStatus) == 2:
+                    admin_down.add(int(r.InterfaceIndex))
+        finally:
+            iphlp.FreeMibTable(if_tbl)
+    wlan_by_guid = _win32_wlan_info()
+    radios_by_name = {}
+    if wlan_by_guid is None:
+        radios_by_name = {row.get("name", "").casefold(): row for row in wifi_interfaces()}
+
+    op_states = {
+        1: "Up",
+        2: "Disconnected",
+        3: "Testing",
+        4: "Unknown",
+        5: "Dormant",
+        6: "Not Present",
+        7: "LowerLayerDown",
+    }
+
+    adapters = []
+    hidden = []
+    addresses = []
+    dns = []
+    by_index = {}
+
+    cur = ctypes.cast(buf, ctypes.POINTER(IP_ADAPTER_ADDRESSES))
+    while cur:
+        a = cur.contents
+        cur = a.Next
+        guid = a.AdapterName.decode("ascii", "ignore").upper() if a.AdapterName else ""
+        meta = nic_map.get(guid)
+        if meta is None:
+            continue
+        index = int(a.IfIndex)
+        name = _text(a.FriendlyName)
+        description = _text(a.Description) or meta["description"]
+        if_type = int(a.IfType)
+        kind = _kind("", "", description, if_type=if_type)
+        plen = min(int(a.PhysicalAddressLength), 8)
+        mac = ":".join(f"{b:02x}" for b in a.PhysicalAddress[:plen]) if plen == 6 else ""
+        status = "Disabled" if index in admin_down else op_states.get(int(a.OperStatus), "Unknown")
+        phone = ""
+        if kind != "wifi":
+            phone = android_phone_from_windows(
+                meta["driver_file"],
+                meta["pnp"],
+                description,
+                meta["maker"],
+                meta["friendly"],
+            )
+        if phone and not kind:
+            kind = "ethernet"
+        radio = {}
+        if wlan_by_guid is not None:
+            radio = wlan_by_guid.get(guid, {})
+        else:
+            radio = radios_by_name.get(name.casefold(), {})
+        item = {
+            "name": name,
+            "index": index,
+            "mac": mac,
+            "status": status,
+            "description": description,
+            "friendly": meta["friendly"],
+            "virtual": meta["virtual"],
+            "kind": kind,
+            "ssid": radio.get("ssid") or "",
+            "profile": radio.get("profile") or "",
+            "ipv4": "",
+            "phone": bool(phone),
+            "phone_name": "" if phone in {"", "Android phone"} else phone,
+            "driver_file": meta["driver_file"],
+            "driver_version": meta["driver_version"],
+            "driver_date": meta["driver_date"],
+            "maker": meta["maker"],
+            "speed": _format_link_speed(a.TransmitLinkSpeed),
+            "bus": meta["bus"],
+            "device": meta["device"],
+            "function": meta["function"],
+            "location": meta["location"],
+            "bus_reported": "",
+            "pnp": meta["pnp"],
+            "advanced": meta["advanced"],
+            "radios": "",
+        }
+        hidden.append(item)
+        by_index[index] = item
+
+        u = a.FirstUnicastAddress
+        while u:
+            uc = u.contents
+            u = uc.Next
+            if not uc.Address.lpSockaddr:
+                continue
+            sa = SOCKADDR_IN.from_address(uc.Address.lpSockaddr)
+            if sa.sin_family != socket.AF_INET:
+                continue
+            ip = str(ipaddress.IPv4Address(bytes(sa.sin_addr)))
+            if ip.startswith("127.") or ip.startswith("169.254."):
+                continue
+            prefix = int(uc.OnLinkPrefixLength)
+            try:
+                network = ipaddress.ip_interface(f"{ip}/{prefix}").network
+            except ValueError:
+                continue
+            addresses.append({"index": index, "ip": ip, "prefix": prefix, "network": str(network)})
+            if not item["ipv4"]:
+                item["ipv4"] = ip
+
+        servers = []
+        d = a.FirstDnsServerAddress
+        while d:
+            dc = d.contents
+            d = dc.Next
+            if not dc.Address.lpSockaddr:
+                continue
+            sa = SOCKADDR_IN.from_address(dc.Address.lpSockaddr)
+            if sa.sin_family != socket.AF_INET:
+                continue
+            servers.append(str(ipaddress.IPv4Address(bytes(sa.sin_addr))))
+        if servers:
+            dns.append({"index": index, "servers": servers})
+
+        if kind and status.lower() not in {"disabled", "not present"}:
+            adapters.append(item)
+
+    _attach_radios(adapters)
+
+    routes = []
+    tbl = ctypes.c_void_p()
+    if iphlp.GetIpForwardTable2(socket.AF_INET, ctypes.byref(tbl)) == 0 and tbl.value:
+        try:
+            num = ctypes.c_ulong.from_address(tbl.value).value
+            row_type = api["MIB_IPFORWARD_ROW2"]
+            sz = ctypes.sizeof(row_type)
+            base = tbl.value + 8
+            for i in range(num):
+                row = row_type.from_address(base + i * sz)
+                if int(row.DestinationPrefix.PrefixLength) != 0:
+                    continue
+                if row.DestinationPrefix.Prefix.si_family != socket.AF_INET:
+                    continue
+                if bytes(row.DestinationPrefix.Prefix.Ipv4.sin_addr) != b"\x00\x00\x00\x00":
+                    continue
+                nh = str(ipaddress.IPv4Address(bytes(row.NextHop.Ipv4.sin_addr)))
+                routes.append(
+                    {
+                        "index": int(row.InterfaceIndex),
+                        "gateway": nh,
+                        "metric": int(row.Metric),
+                    }
+                )
+        finally:
+            iphlp.FreeMibTable(tbl)
+    routes.sort(key=lambda r: r["metric"])
+    default_index = routes[0]["index"] if routes else 0
+    return {
+        "adapters": adapters,
+        "hidden": hidden,
+        "addresses": addresses,
+        "routes": routes,
+        "dns": dns,
+        "default_index": default_index,
+    }
+
+
 def snapshot(include_advanced=False):
     """Adapters, addresses, and the default route. Does not change anything."""
+    try:
+        fast = _win32_snapshot()
+    except OSError:
+        fast = None
+    if fast is not None:
+        return fast
     known_pnp = [key for key in _PNP_CACHE if key]
     known_literal = ", ".join("'" + key.replace("'", "''") + "'" for key in known_pnp)
     adv_flag = "$true" if include_advanced else "$false"

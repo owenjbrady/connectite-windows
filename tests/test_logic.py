@@ -522,19 +522,20 @@ def test_adapter_hardware():
         assert "USB port 5, hub 2" in str(window.target_detail.cget("text"))
         assert "Flow Control: Rx & Tx Enabled" in str(window.source_detail.cget("text"))
         assert "e1d65x64.sys" in str(window.source_detail.cget("text"))
-        assert str(window.source_info.cget("text")) == "Info  ˅"
-        assert str(window.target_info.cget("text")) == "Info  ˅"
-        assert window.source_detail.winfo_manager() == ""
-        assert window.target_detail.winfo_manager() == ""
-        window.source_info.invoke()
-        assert str(window.source_info.cget("text")) == "Info  ˄"
         assert window.source_detail.winfo_manager() == "pack"
-        assert window.target_detail.winfo_manager() == ""
-        window.source_info.invoke()
-        assert window.source_detail.winfo_manager() == ""
-        window.target_info.invoke()
         assert window.target_detail.winfo_manager() == "pack"
-        assert "Receive Buffers: 256" in str(window.target_detail.cget("text"))
+        assert not hasattr(window, "source_info")
+        assert not hasattr(window, "target_info")
+        window._apply_adapters(
+            {
+                "default_index": 2,
+                "adapters": [
+                    {"kind": "ethernet", "index": 1, "name": "Office", "ssid": "", "ipv4": ""},
+                    {"kind": "wifi", "index": 2, "name": "Wireless", "ssid": "Home", "ipv4": "192.168.1.5"},
+                ],
+            }
+        )
+        assert window._source_id() == "wifi:2"
         window._apply_adapters(
             {
                 "default_index": 1,
@@ -1162,8 +1163,16 @@ def test_security_and_protocol_hardening():
     # 6. Win32 fast paths and DNS-over-TCP local reply.
     import socket
     import threading
+    import time
     import winnet
 
+    assert winnet._kind("", "", "MediaTek WLAN Adapter") == "wifi"
+    assert winnet._kind("", "", "Generic Network Card", if_type=71) == "wifi"
+    t0 = time.perf_counter()
+    snap = winnet.snapshot()
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert isinstance(snap.get("adapters"), list)
+    assert elapsed_ms < 2000, f"snapshot took {elapsed_ms:.0f}ms"
     onlink, delegated = winnet.ipv6_routes(0)
     assert isinstance(onlink, list) and isinstance(delegated, list)
     assert isinstance(winnet.link_local(1), str)
