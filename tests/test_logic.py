@@ -507,6 +507,10 @@ def test_update_release():
     else:
         fail("a package was accepted as a setup program")
     assert update.install_mode(ROOT) == "source"
+    install_dir_source = inspect.getsource(update._install_dir)
+    assert "import setup" not in install_dir_source
+    assert "from setup" not in install_dir_source
+    assert update._install_dir() == setup.install_dir()
     with tempfile.TemporaryDirectory() as folder:
         app = Path(folder) / "Connectite"
         app.mkdir()
@@ -632,6 +636,16 @@ def test_update_dialog():
         assert errors and "Couldn't reach GitHub." in errors[-1][1]
         share._update_installed("The update did not finish.")
         assert any("did not finish" in text for _title, text in errors)
+        errors.clear()
+
+        def broken_mode(*_args, **_kwargs):
+            raise RuntimeError("setup missing")
+
+        update.install_mode = broken_mode
+        share._on_update()
+        assert errors and "could not start" in errors[-1][1].lower()
+        assert "setup missing" in errors[-1][1]
+        assert share._busy is False
     finally:
         update.install_mode = real_mode
         window_module.messagebox.showinfo = real_info
