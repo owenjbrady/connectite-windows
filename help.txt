@@ -87,4 +87,3 @@ Where the settings live
 
 The window keeps its settings in %APPDATA%\Connectite\settings.json. That file holds the Wi-Fi password and is readable by your user only. The running share keeps its status in %PROGRAMDATA%\Connectite. The engine writes a log there and does not write the Wi-Fi password into it.
 
-
