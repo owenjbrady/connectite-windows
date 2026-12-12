@@ -1159,12 +1159,32 @@ def _win32_snapshot():
         a = cur.contents
         cur = a.Next
         guid = a.AdapterName.decode("ascii", "ignore").upper() if a.AdapterName else ""
+        name = _text(a.FriendlyName)
+        raw_desc = _text(a.Description)
         meta = nic_map.get(guid)
         if meta is None:
-            continue
+            desc_l = raw_desc.lower()
+            name_l = name.lower()
+            is_filter = "filter" in desc_l or "scheduler" in desc_l or "-wfp " in name_l or "-qos " in name_l
+            if is_filter or not ("hosted" in desc_l or "direct" in desc_l or "hotspot" in desc_l):
+                continue
+            meta = {
+                "pnp": "",
+                "description": raw_desc,
+                "driver_version": "",
+                "driver_date": "",
+                "driver_file": "",
+                "maker": "",
+                "friendly": "",
+                "location": "",
+                "bus": "",
+                "device": "",
+                "function": "",
+                "virtual": True,
+                "advanced": [],
+            }
         index = int(a.IfIndex)
-        name = _text(a.FriendlyName)
-        description = _text(a.Description) or meta["description"]
+        description = raw_desc or meta["description"]
         if_type = int(a.IfType)
         kind = _kind("", "", description, if_type=if_type)
         plen = min(int(a.PhysicalAddressLength), 8)
@@ -2324,20 +2344,28 @@ AwaitHotspot ($manager.StopTetheringAsync()) | Out-Null
 
 def wait_for_broadcast_adapter(before):
     known = {int(index) for index in before}
-    for _ in range(12):
+    for attempt in range(12):
         time.sleep(0.5)
         snap = snapshot()
         for item in snap["hidden"]:
             if item["index"] in known:
                 continue
+            if item.get("status", "").lower() != "up":
+                continue
             text = f"{item['name']} {item['description']}".lower()
             if "hosted" in text or "direct" in text or "hotspot" in text:
                 return item
-        for item in snap["hidden"]:
-            if item["index"] in known or item["kind"] != "wifi":
-                continue
-            if item["virtual"] and item["status"].lower() == "up":
+            if item["virtual"] and item["kind"] == "wifi":
                 return item
+        if attempt >= 6:
+            for item in snap["hidden"]:
+                if item["index"] in known:
+                    continue
+                if item.get("status", "").lower() in {"disabled", "not present"}:
+                    continue
+                text = f"{item['name']} {item['description']}".lower()
+                if "hosted" in text or "direct" in text or "hotspot" in text:
+                    return item
     return None
 
 

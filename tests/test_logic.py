@@ -1209,6 +1209,24 @@ def test_security_and_protocol_hardening():
     finally:
         winnet.run_ps = real_run_ps
 
+    # 8. wait_for_broadcast_adapter finds a pre-existing virtual adapter that transitions to Up.
+    real_snap = winnet.snapshot
+    real_sleep = winnet.time.sleep
+    try:
+        winnet.time.sleep = lambda _s: None
+        winnet.snapshot = lambda: {
+            "hidden": [
+                {"index": 4, "name": "Ethernet 2", "description": "Intel", "status": "Up", "kind": "ethernet", "virtual": False},
+                {"index": 6, "name": "Local Area Connection* 9", "description": "Microsoft Hosted Network Virtual Adapter", "status": "Disconnected", "kind": "", "virtual": True},
+                {"index": 46, "name": "Local Area Connection* 10", "description": "Microsoft Wi-Fi Direct Virtual Adapter", "status": "Up", "kind": "", "virtual": True},
+            ]
+        }
+        picked = winnet.wait_for_broadcast_adapter({4})
+        assert picked is not None and picked["index"] == 46
+    finally:
+        winnet.snapshot = real_snap
+        winnet.time.sleep = real_sleep
+
 
 def main():
     test_addresses()

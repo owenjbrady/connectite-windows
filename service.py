@@ -652,7 +652,11 @@ class Share:
         self.wan_label = wan_text(fresh, self.wan_index)
 
     def _bring_up_wifi(self, snap, adapter):
-        before = {int(item["index"]) for item in snap["hidden"]}
+        before = {
+            int(item["index"])
+            for item in snap["hidden"]
+            if str(item.get("status") or "").lower() == "up"
+        }
         self.radio_index = adapter["index"]
         plan = self.plan
         hosted = False
