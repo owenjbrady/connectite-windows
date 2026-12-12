@@ -633,3 +633,4 @@ def format_bytes(count):
             return f"{value:.1f} {unit}"
         value /= 1000
     return f"{int(count)} B"
+
