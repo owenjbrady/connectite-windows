@@ -12,7 +12,7 @@ import os
 import re
 from pathlib import Path
 
-APP_VERSION = "v0.8.20"
+APP_VERSION = "v0.8.21"
 LOCAL_WAN = "none"
 LOCAL_IPV6 = "fd42:4242:4242::1/64"
 
@@ -633,4 +633,16 @@ def format_bytes(count):
             return f"{value:.1f} {unit}"
         value /= 1000
     return f"{int(count)} B"
+
+
+def format_rate(bps):
+    """Format bits/sec into a concise live throughput label."""
+    rate = max(0.0, float(bps or 0.0))
+    for unit in ("bps", "Kbps", "Mbps", "Gbps"):
+        if rate < 1000.0 or unit == "Gbps":
+            if unit == "bps":
+                return f"{int(round(rate))} bps"
+            return f"{rate:.1f} {unit}"
+        rate /= 1000.0
+    return "0 bps"
 

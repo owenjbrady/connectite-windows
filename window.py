@@ -10,11 +10,14 @@ from __future__ import annotations
 import ctypes
 import os
 import threading
+import webbrowser
+import winreg
 from ctypes import wintypes
 from pathlib import Path
 from tkinter import BooleanVar, Canvas, Menu, StringVar, Text, Tk, Toplevel, ttk
 from tkinter import messagebox
 
+import qr
 import service
 import update
 from netlogic import (
@@ -476,9 +479,12 @@ class ShareWindow:
         self._updating = False
         self._iconic_job = None
         self._tray_job = None
+        self._page_url = ""
+        self._dark = self._detect_dark_mode()
         self.root.title(APP_NAME)
         use_taskbar_icon()
         self._taskbar_icons = None
+        self._apply_theme()
         self._use_icon()
         self.root.bind("<Map>", self._on_map_icon, add="+")
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -491,6 +497,86 @@ class ShareWindow:
         self._open_portrait()
         self._ticks = 0
         self.root.after(200, self._schedule)
+
+    @staticmethod
+    def _detect_dark_mode():
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                return int(val) == 0
+        except OSError:
+            return False
+
+    def _apply_theme(self):
+        if self._dark:
+            self._bg = "#1e1e1e"
+            self._surface = "#262626"
+            self._field = "#2d2d30"
+            self._fg = "#f3f3f3"
+            self._muted = "#c5c5c5"
+            self._accent = "#60a5fa"
+            self._err_fg = "#f87171"
+            self._border = "#3c3c3c"
+            style = ttk.Style(self.root)
+            try:
+                style.theme_use("clam")
+            except Exception:
+                pass
+            style.configure(".", background=self._bg, foreground=self._fg, fieldbackground=self._field, bordercolor=self._border)
+            style.configure("TFrame", background=self._bg)
+            style.configure("TLabel", background=self._bg, foreground=self._fg)
+            style.configure("TLabelframe", background=self._bg, foreground=self._fg, bordercolor=self._border)
+            style.configure("TLabelframe.Label", background=self._bg, foreground=self._fg)
+            style.configure("TButton", background=self._surface, foreground=self._fg, bordercolor=self._border, padding=4)
+            style.map("TButton", background=[("active", "#333337")], foreground=[("disabled", "#7a7a7a")])
+            style.configure("TCheckbutton", background=self._bg, foreground=self._fg)
+            style.map("TCheckbutton", background=[("active", self._bg)], foreground=[("disabled", "#7a7a7a")])
+            style.configure("TEntry", fieldbackground=self._field, foreground=self._fg, insertcolor=self._fg)
+            style.map("TEntry", fieldbackground=[("disabled", "#232325")], foreground=[("disabled", "#7a7a7a")])
+            style.configure("TCombobox", fieldbackground=self._field, background=self._surface, foreground=self._fg, arrowcolor=self._fg)
+            style.map(
+                "TCombobox",
+                fieldbackground=[("readonly", self._field), ("disabled", "#232325")],
+                foreground=[("readonly", self._fg), ("disabled", "#7a7a7a")],
+            )
+            style.configure("Treeview", background=self._surface, fieldbackground=self._surface, foreground=self._fg, bordercolor=self._border)
+            style.configure("Treeview.Heading", background=self._field, foreground=self._fg)
+            style.configure("Vertical.TScrollbar", background=self._surface, troughcolor=self._bg, arrowcolor=self._fg)
+            try:
+                self.root.configure(bg=self._bg)
+                self.root.option_add("*TCombobox*Listbox.background", self._field)
+                self.root.option_add("*TCombobox*Listbox.foreground", self._fg)
+            except Exception:
+                pass
+        else:
+            self._bg = ""
+            self._surface = ""
+            self._field = ""
+            self._fg = "#1a1a1a"
+            self._muted = "#4b5563"
+            self._accent = "#1d4ed8"
+            self._err_fg = "#9b1c1c"
+            self._border = ""
+
+    def _apply_titlebar_theme(self, window_widget=None):
+        if not self._dark:
+            return
+        try:
+            target = window_widget or self.root
+            user = ctypes.windll.user32
+            user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            user.GetAncestor.restype = wintypes.HWND
+            hwnd = user.GetAncestor(target.winfo_id(), 2) or target.winfo_id()
+            dwm = ctypes.windll.dwmapi
+            dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+            value = ctypes.c_int(1)
+            for attr in (20, 19):
+                dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(value), ctypes.sizeof(value))
+        except Exception:
+            pass
 
     def on_close(self):
         self._hide_to_tray()
@@ -583,6 +669,7 @@ class ShareWindow:
         if getattr(event, "widget", None) is not self.root:
             return
         self._use_icon()
+        self._apply_titlebar_theme()
 
     def _use_icon(self):
         path = Path(__file__).resolve().parent / "connectite.ico"
@@ -789,7 +876,7 @@ class ShareWindow:
         self.update_button.pack(side="right", padx=(0, 6))
         ttk.Label(self.root, textvariable=self.subtitle).pack(anchor="w", padx=12)
 
-        self.message = ttk.Label(self.root, wraplength=520, foreground="#9b1c1c")
+        self.message = ttk.Label(self.root, wraplength=520, foreground=self._err_fg)
         self.message.pack(anchor="w", padx=12, pady=(4, 0))
         self._wrapping.append(self.message)
 
@@ -798,6 +885,14 @@ class ShareWindow:
         self.status = ttk.Label(self.root, wraplength=500, justify="left")
         self.status.pack(anchor="w", fill="x", padx=12, pady=(8, 0))
         self._wrapping.append(self.status)
+        self.page_link = ttk.Label(
+            self.root,
+            text="",
+            foreground=self._accent,
+            cursor="hand2",
+            font=("Segoe UI", 9, "underline"),
+        )
+        self.page_link.bind("<Button-1>", self._open_status_page)
         self.tree = ttk.Treeview(self.root, columns=("device", "address", "mac"), show="headings", height=4)
         self.tree.heading("device", text="Device")
         self.tree.heading("address", text="Address")
@@ -810,7 +905,7 @@ class ShareWindow:
 
         shell = ttk.Frame(self.root)
         shell.pack(fill="both", expand=True, padx=8, pady=8)
-        canvas = Canvas(shell, highlightthickness=0)
+        canvas = Canvas(shell, highlightthickness=0, bg=self._bg or None)
         scroll = ttk.Scrollbar(shell, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
@@ -845,8 +940,13 @@ class ShareWindow:
         self.band.bind("<<ComboboxSelected>>", lambda _e: self._refill_channels())
         self.channel = self._combo_in(self.wifi, "Channel", ["Automatic"])
         self.password = self._entry(self.wifi, "Hotspot password")
-        self.wifi_note = ttk.Label(self.wifi, text="Windows chooses the channel.")
-        self.wifi_note.pack(anchor="w", padx=8, pady=(0, 6))
+        wifi_footer = ttk.Frame(self.wifi)
+        wifi_footer.pack(fill="x", padx=8, pady=(0, 6))
+        self.wifi_note = ttk.Label(wifi_footer, text="Windows chooses the channel automatically.", wraplength=380, justify="left")
+        self.wifi_note.pack(side="left", fill="x", expand=True)
+        self._wrapping.append(self.wifi_note)
+        self.qr_button = ttk.Button(wifi_footer, text="Wi-Fi QR", command=self._show_wifi_qr)
+        self.qr_button.pack(side="right", padx=(8, 0))
 
         self.ipv4, self.ipv4_on = self._checkbox(self.form, "IPv4 and DHCP", self._sync)
         self.ipv4.pack(anchor="w", padx=8)
@@ -1081,9 +1181,20 @@ class ShareWindow:
     def _sync(self):
         security = self._pair_id(self.security, SECURITY_OPTIONS)
         if security in {"wpa2", "wpa3"}:
-            self.password.master.pack(fill="x", padx=8, pady=2, before=self.wifi_note)
+            self.password.master.pack(fill="x", padx=8, pady=2, before=self.wifi_note.master)
         else:
             self.password.master.pack_forget()
+        if security != "wpa2":
+            self.wifi_note.configure(
+                text="Windows hotspots only support WPA2 Personal; switch Encryption to WPA2 Personal to start.",
+                foreground=self._err_fg,
+            )
+        else:
+            self.wifi_note.configure(
+                text="Windows chooses the channel automatically.",
+                foreground=self._muted,
+            )
+        self.channel.configure(state="disabled")
         self._show_row(self.address_custom, self._pair_id(self.address, ADDRESS_PRESETS) == "custom")
         self._show_row(self.dhcp_start, self._pair_id(self.pool, POOL_OPTIONS) == "custom")
         self._show_row(self.dhcp_end, self._pair_id(self.pool, POOL_OPTIONS) == "custom")
@@ -1503,6 +1614,12 @@ class ShareWindow:
         if not clients:
             lines.append("No devices yet.")
         self.status.configure(text=title + ("\n" + "\n".join(lines) if lines else ""))
+        self._page_url = str(status.get("page_url") or "")
+        if self._page_url:
+            self.page_link.configure(text=f"Open status page ({self._page_url})")
+            self.page_link.pack(anchor="w", padx=12, pady=(2, 0), before=self.tree)
+        else:
+            self.page_link.pack_forget()
         self.tree.delete(*self.tree.get_children())
         for client in clients:
             self.tree.insert("", "end", values=(client.get("device") or "Device", client.get("address") or "", client.get("mac") or ""))
@@ -1516,6 +1633,8 @@ class ShareWindow:
     def _show_idle(self):
         if self._busy:
             return
+        self._page_url = ""
+        self.page_link.pack_forget()
         self.subtitle.set("Not sharing")
         self.status.configure(
             text=(
@@ -1529,8 +1648,9 @@ class ShareWindow:
         self._fields_locked = locked
         combo_state = "disabled" if locked else "readonly"
         entry_state = "disabled" if locked else "normal"
-        for box in (self.source, self.target, self.security, self.band, self.channel):
+        for box in (self.source, self.target, self.security, self.band):
             box.configure(state=combo_state)
+        self.channel.configure(state="disabled")
         for entry in (self.ssid, self.password):
             entry.configure(state=entry_state)
         flag = "disabled" if locked else "!disabled"
@@ -1545,10 +1665,49 @@ class ShareWindow:
             self.button.configure(state="normal")
 
     def _show_error(self, message):
-        self.message.configure(text=message or "", foreground="#9b1c1c")
+        self.message.configure(text=message or "", foreground=self._err_fg)
 
     def _show_note(self, message):
-        self.message.configure(text=message, foreground="#1a1a1a")
+        self.message.configure(text=message, foreground=self._fg)
+
+    def _open_status_page(self, _event=None):
+        if self._page_url:
+            webbrowser.open(self._page_url)
+
+    def _show_wifi_qr(self):
+        ssid = self.ssid.get().strip() or "Connectite"
+        security = self._pair_id(self.security, SECURITY_OPTIONS)
+        password = self.password.get()
+        if security != "wpa2":
+            self._show_error("Choose WPA2 Personal to create a scannable Windows Wi-Fi QR code.")
+            return
+        if len(password) < 8:
+            self._show_error("Enter at least an 8-character hotspot password first.")
+            return
+        try:
+            matrix = qr.encode_matrix(qr.wifi_payload(ssid, password, security))
+        except ValueError as exc:
+            self._show_error(str(exc))
+            return
+        win = Toplevel(self.root)
+        win.title("Wi-Fi QR code")
+        win.resizable(False, False)
+        if self._bg:
+            win.configure(bg=self._bg)
+        self._apply_titlebar_theme(win)
+        size = len(matrix)
+        scale = max(5, min(9, 260 // (size + 8)))
+        quiet = 4 * scale
+        dim = (size + 8) * scale
+        canvas = Canvas(win, width=dim, height=dim, bg="#ffffff", highlightthickness=0)
+        canvas.pack(padx=16, pady=(16, 8))
+        for r, row in enumerate(matrix):
+            y0 = quiet + r * scale
+            for c, dark in enumerate(row):
+                if dark:
+                    x0 = quiet + c * scale
+                    canvas.create_rectangle(x0, y0, x0 + scale, y0 + scale, fill="#000000", outline="")
+        ttk.Label(win, text=f"Scan to join \"{ssid}\"", justify="center").pack(padx=16, pady=(0, 12))
 
     def _tell(self, message, error=False):
         if error:

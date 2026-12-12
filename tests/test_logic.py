@@ -34,6 +34,7 @@ from netlogic import (
     effective_ipv6_mode,
     format_bytes,
     format_dns_choice,
+    format_rate,
     ipv6_choice,
     ipv6_pool_bounds,
     load_settings,
@@ -1300,6 +1301,40 @@ def test_security_and_protocol_hardening():
             assert done.returncode == 0, done.stdout or done.stderr
         finally:
             p.unlink(missing_ok=True)
+
+    # 10. QR generator, live throughput rate, hotspot note, autoconfig restore, and UI polish.
+    import qr
+    from tkinter import Tk
+
+    wifi_str = qr.wifi_payload("Cafe;AP", "secret\\pw", "wpa2")
+    assert wifi_str == r"WIFI:T:WPA;S:Cafe\;AP;P:secret\\pw;;"
+    mat = qr.encode_matrix(wifi_str)
+    n = len(mat)
+    assert n >= 21 and all(len(r) == n for r in mat)
+    assert mat[0][0] and mat[6][6] and not mat[1][1]
+    assert qr._rs_remainder([10, 20, 30] + qr._rs_remainder([10, 20, 30], 10), 10) == [0] * 10
+    assert format_rate(1_500_000) == "1.5 Mbps"
+    assert "autoconfig_iface" in inspect.getsource(winnet.restore_saved)
+
+    page_share.speed_note = "Legacy 54 Mbps Hosted Network (driver 802.11g cap)"
+    assert any("54 Mbps" in line for line in page_share.lines())
+
+    ui_root = Tk()
+    ui_root.withdraw()
+    try:
+        ui_win = ShareWindow(ui_root)
+        assert str(ui_win.channel.cget("state")) == "disabled"
+        ui_win.security.current([k for k, _ in window_module.SECURITY_OPTIONS].index("wpa3"))
+        ui_win._sync()
+        assert "WPA2 Personal" in str(ui_win.wifi_note.cget("text"))
+        assert ui_win.qr_button.winfo_manager() == "pack"
+        ui_win._apply_status({"sharing": True, "kind": "wifi", "ssid": "Lab", "lines": [], "clients": [], "page_url": "http://192.168.137.1:53902/"})
+        assert ui_win.page_link.winfo_manager() == "pack"
+        assert "53902" in str(ui_win.page_link.cget("text"))
+        ui_win._apply_status({"sharing": False})
+        assert ui_win.page_link.winfo_manager() == ""
+    finally:
+        ui_root.destroy()
 
 
 def main():

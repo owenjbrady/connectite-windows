@@ -2452,6 +2452,19 @@ def connect_wifi_profile(profile):
     _hidden(["netsh", "wlan", "connect", f"name={profile}"])
 
 
+def set_wifi_autoconfig(interface_name, enabled):
+    """Pause background WLAN scans on a dedicated Wi-Fi AP radio while sharing."""
+    name = _text(interface_name)
+    if not name:
+        return False
+    flag = "yes" if enabled else "no"
+    try:
+        done = _hidden(["netsh", "wlan", "set", "autoconfig", f"enabled={flag}", f"interface={name}"], timeout=10)
+        return done.returncode == 0
+    except OSError:
+        return False
+
+
 def lid_actions():
     try:
         text = _run(["powercfg", "/q", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION"], timeout=15)
@@ -2712,6 +2725,8 @@ def restore_saved(state=None):
     except OSError as exc:
         errors.append(str(exc))
     connect_wifi_profile(state.get("wifi_profile") or "")
+    if state.get("autoconfig_iface"):
+        set_wifi_autoconfig(state["autoconfig_iface"], True)
     if errors:
         try:
             save_saved_state(state)

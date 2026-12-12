@@ -1,5 +1,5 @@
 Connectite for Windows
-v0.8.20 beta
+v0.8.21 beta
 Easy software router
 By Owen Brady
 
@@ -65,7 +65,7 @@ These settings are always visible in the main window and apply when the LAN is a
 
 Windows can broadcast WPA2 Personal. The password is 8 to 63 characters. WPA3 Personal, Enhanced Open, and Open are listed, and Start sharing stops with an error instead of switching them to WPA2.
 
-The frequency can be Automatic, 2.4 GHz, or 5 GHz. Windows chooses the channel. A channel you pick is not pinned.
+The frequency can be Automatic, 2.4 GHz, or 5 GHz. Windows chooses the channel automatically. Press Wi-Fi QR in Broadcast network to show a QR code your phone can scan to join.
 
 Connectite tries the Windows hosted network first, so it can hand out the addresses you chose. If that is not available and a WAN is connected, it can fall back to the Windows Mobile Hotspot. That fallback is WPA2 only, it needs a /24 such as 192.168.137.1/24, and Windows hands out the addresses. A local-only Wi-Fi share does not use that fallback. Use Ethernet for any other range.
 

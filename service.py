@@ -35,6 +35,7 @@ from netlogic import (
     describe_security,
     format_bytes,
     format_dns_choice,
+    format_rate,
     group_neighbors,
     load_settings,
     lock_to_user,
@@ -67,6 +68,7 @@ from winnet import (
     run_ps,
     save_saved_state,
     set_scope_address,
+    set_wifi_autoconfig,
     snapshot,
     start_hosted,
     start_hotspot,
@@ -508,6 +510,7 @@ class Share:
         self.lan_bus = ""
         self.lan_mac = "02:00:00:00:00:01"
         self.radio_index = 0
+        self.radio_name = ""
         self.wan_index = 0
         self.wan_name = ""
         self._neighbors = []
@@ -524,6 +527,8 @@ class Share:
         self.page_error = ""
         self.dhcp6_error = ""
         self.traffic = ""
+        self.speed_note = ""
+        self._last_traffic_sample = None
         self.wan_label = ""
         self.dns_v4 = []
         self.dns_v6 = []
@@ -561,6 +566,9 @@ class Share:
         self.dns_v4 = list(plan.get("dns_v4") or [])
         self.dns_v6 = list(plan.get("dns_v6") or [])
         self.ipv6_auto = bool(plan.get("ipv6")) and not plan.get("ipv6_prefix")
+        self.traffic = ""
+        self.speed_note = ""
+        self._last_traffic_sample = None
         self.state = {
             "active": True,
             "lan_index": 0,
@@ -578,6 +586,7 @@ class Share:
             "stay_awake": False,
             "pd_routes": [],
             "nic_tuning": [],
+            "autoconfig_iface": "",
         }
         try:
             # The physical adapter the user picked. A hosted-network share
@@ -695,6 +704,14 @@ class Share:
         if rows:
             self.state["nic_tuning"] = rows
             self._commit()
+        if (
+            self.mode == "wifi"
+            and self.radio_name
+            and int(self.wan_index or 0) != int(self.radio_index or 0)
+            and set_wifi_autoconfig(self.radio_name, False)
+        ):
+            self.state["autoconfig_iface"] = self.radio_name
+            self._commit()
 
     def _bring_up_wifi(self, snap, adapter):
         before = {
@@ -703,6 +720,7 @@ class Share:
             if str(item.get("status") or "").lower() == "up"
         }
         self.radio_index = adapter["index"]
+        self.radio_name = str(adapter.get("name") or "")
         plan = self.plan
         hosted = False
         if hosted_supported():
@@ -727,11 +745,15 @@ class Share:
         self.state["lan_index"] = self.lan_index
         self.state["lan_name"] = self.lan_name
         self._commit()
+        speed_text = str(found.get("speed") or "").strip()
         if self.state.get("hotspot") == "hosted":
             self._configure_lan(plan)
             self.dhcp_owner = "connectite"
+            if speed_text == "54 Mbps":
+                self.speed_note = "Legacy 54 Mbps Hosted Network (driver 802.11g cap)"
         else:
             self.dhcp_owner = "windows"
+            self.speed_note = "Windows Mobile Hotspot fallback (/24 Windows DHCP)"
             self._wait_for_gateway(plan)
         return found
 
@@ -1528,22 +1550,29 @@ class Share:
             lines.append(f"Network   {self.ssid}")
             lines.append(f"Security  {describe_security(self.security)}")
             lines.append(f"Frequency {describe_frequency(self.band, self.channel, pinned=False)}")
+        if self.speed_note:
+            lines.append(f"Hotspot   {self.speed_note}")
         if self.traffic:
             lines.append(self.traffic)
         parts = []
         if self.stay and self.awake.active:
             parts.append("awake")
-        if self.http_sockets:
-            suffix = "" if int(self.http_port or 53902) == 80 else f":{int(self.http_port)}"
-            if self.dhcp_owner == "windows" and self.gateway:
-                parts.append(f"status page http://{self.gateway}{suffix}/")
-            else:
-                parts.append(f"status page http://connectite.lan{suffix}/")
+        page = self.page_url()
+        if page:
+            parts.append(f"status page {page}")
         if parts:
             lines.append("Router    " + ", ".join(parts))
         if self.page_error:
             lines.append(f"Status    {self.page_error}")
         return lines
+
+    def page_url(self):
+        if not self.http_sockets:
+            return ""
+        suffix = "" if int(self.http_port or 53902) == 80 else f":{int(self.http_port)}"
+        if self.dhcp_owner == "windows" and self.gateway:
+            return f"http://{self.gateway}{suffix}/"
+        return f"http://connectite.lan{suffix}/"
 
     def note_traffic(self):
         if not self.lan_name:
@@ -1554,9 +1583,22 @@ class Share:
             return
         if not counts:
             return
+        now = time.monotonic()
+        rx = int(counts["received"])
+        tx = int(counts["sent"])
+        rate_text = ""
+        prev = self._last_traffic_sample
+        if prev is not None:
+            dt = now - prev[0]
+            if dt > 0.2 and rx >= prev[1] and tx >= prev[2]:
+                down_bps = (tx - prev[2]) * 8.0 / dt
+                up_bps = (rx - prev[1]) * 8.0 / dt
+                rate_text = f"↓ {format_rate(down_bps)}, ↑ {format_rate(up_bps)}  "
+        self._last_traffic_sample = (now, rx, tx)
         self.traffic = (
-            f"LAN data  received {format_bytes(counts['received'])}, "
-            f"sent {format_bytes(counts['sent'])} since boot"
+            f"LAN data  {rate_text}(received {format_bytes(rx)}, sent {format_bytes(tx)} since boot)"
+            if rate_text
+            else f"LAN data  received {format_bytes(rx)}, sent {format_bytes(tx)} since boot"
         )
         self.status_dirty = True
 
@@ -1737,6 +1779,7 @@ class EngineProcess:
             "clients": share.clients() if share.running else [],
             "kind": share.mode,
             "ssid": share.ssid,
+            "page_url": share.page_url() if share.running else "",
         }
 
     def _publish(self, phase, ready, sharing, error):

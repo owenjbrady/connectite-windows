@@ -36,6 +36,7 @@ FILES = (
     "dhcp4.py",
     "landns.py",
     "lanpage.py",
+    "qr.py",
     "ipv6core.py",
     "pktinfo.py",
     "help.txt",
