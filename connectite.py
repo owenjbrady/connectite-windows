@@ -13,10 +13,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from netlogic import ShareError, load_settings
-from service import engine_main, launch_detached, read_status, start_sharing, stop_sharing
+from service import engine_main, halt_engine, launch_detached, read_status, start_sharing, stop_sharing
 from winnet import is_admin, restore_saved, snapshot
 
-APP_VERSION = "v0.8.7"
+APP_VERSION = "v0.8.8"
 
 
 def cmd_check():
@@ -87,6 +87,15 @@ def cmd_restore():
     return 0
 
 
+def cmd_halt():
+    if not is_admin():
+        launch_detached(["--halt"])
+        return 0
+    halt_engine()
+    print("Stopped")
+    return 0
+
+
 def cmd_test():
     import runpy
 
@@ -101,6 +110,7 @@ def main(argv=None):
     parser.add_argument("--start", action="store_true", help="Start the saved share with no window")
     parser.add_argument("--stop", action="store_true", help="Stop sharing")
     parser.add_argument("--restore", action="store_true", help="Return the LAN adapter to a DHCP client")
+    parser.add_argument("--halt", action="store_true", help="Stop a share that did not answer Quit")
     parser.add_argument("--status", action="store_true", help="Print the share status")
     parser.add_argument("--check", action="store_true", help="Show adapters without changing them")
     parser.add_argument("--check-ui", action="store_true", help="Build the window and close it")
@@ -110,6 +120,8 @@ def main(argv=None):
         if args.engine:
             engine_main(args.settings or None)
             return 0
+        if args.halt:
+            return cmd_halt()
         if args.restore:
             return cmd_restore()
         if args.start:
