@@ -75,3 +75,4 @@ finally {
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
     if (Test-Path $zip) { Remove-Item $zip -Force }
 }
+
