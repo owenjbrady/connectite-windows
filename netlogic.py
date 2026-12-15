@@ -6,15 +6,21 @@ the Windows network.
 
 from __future__ import annotations
 
+import base64
+import ctypes
 import ipaddress
 import json
 import os
 import re
+from ctypes import wintypes
 from pathlib import Path
 
-APP_VERSION = "v0.8.23"
+APP_VERSION = "v0.8.24"
 LOCAL_WAN = "none"
 LOCAL_IPV6 = "fd42:4242:4242::1/64"
+_DPAPI_PREFIX = "dpapi:"
+_DPAPI_ENTROPY = b"Connectite.Windows.WiFiPassword.v1"
+_CRYPTPROTECT_UI_FORBIDDEN = 0x01
 
 ADDRESS_PRESETS = (
     ("10.42.0.1/24", "10.42.0.1/24"),
@@ -112,11 +118,121 @@ def default_settings():
         "password": "",
         "security": "wpa2",
         "band": "auto",
-        "channel": "0",
         "autostart": False,
         "stay_awake": True,
         "reservations": [],
     }
+
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [
+        ("cbData", wintypes.DWORD),
+        ("pbData", ctypes.POINTER(ctypes.c_ubyte)),
+    ]
+
+
+def _dpapi_blob(data: bytes):
+    buf = ctypes.create_string_buffer(data, len(data))
+    ptr = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte))
+    return buf, _DATA_BLOB(len(data), ptr)
+
+
+def protect_secret(secret):
+    """Encrypt a secret for the current Windows user with DPAPI."""
+    text = str(secret or "")
+    if not text:
+        return ""
+    if os.name != "nt":
+        raise ShareError("Windows DPAPI is required to protect the Wi-Fi password.")
+    raw = text.encode("utf-8")
+    in_buf, in_blob = _dpapi_blob(raw)
+    ent_buf, ent_blob = _dpapi_blob(_DPAPI_ENTROPY)
+    out_blob = _DATA_BLOB()
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(_DATA_BLOB),
+        wintypes.LPCWSTR,
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(_DATA_BLOB),
+    ]
+    crypt32.CryptProtectData.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    ok = crypt32.CryptProtectData(
+        ctypes.byref(in_blob),
+        "Connectite Wi-Fi Password",
+        ctypes.byref(ent_blob),
+        None,
+        None,
+        _CRYPTPROTECT_UI_FORBIDDEN,
+        ctypes.byref(out_blob),
+    )
+    del in_buf, ent_buf
+    if not ok:
+        raise ShareError("Windows could not protect the Wi-Fi password for storage.")
+    try:
+        encrypted = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+    return _DPAPI_PREFIX + base64.b64encode(encrypted).decode("ascii")
+
+
+def unprotect_secret(token):
+    """Decrypt a DPAPI-protected secret stored by protect_secret."""
+    value = str(token or "").strip()
+    if not value:
+        return ""
+    if not value.startswith(_DPAPI_PREFIX):
+        raise ShareError("Saved Wi-Fi password format is not recognized.")
+    try:
+        raw = base64.b64decode(value[len(_DPAPI_PREFIX) :], validate=True)
+    except ValueError as exc:
+        raise ShareError("Saved Wi-Fi password could not be decoded.") from exc
+    if not raw:
+        return ""
+    if os.name != "nt":
+        raise ShareError("Windows DPAPI is required to read the Wi-Fi password.")
+    in_buf, in_blob = _dpapi_blob(raw)
+    ent_buf, ent_blob = _dpapi_blob(_DPAPI_ENTROPY)
+    out_blob = _DATA_BLOB()
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(_DATA_BLOB),
+    ]
+    crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    ok = crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob),
+        None,
+        ctypes.byref(ent_blob),
+        None,
+        None,
+        _CRYPTPROTECT_UI_FORBIDDEN,
+        ctypes.byref(out_blob),
+    )
+    del in_buf, ent_buf
+    if not ok:
+        raise ShareError("Windows could not decrypt the saved Wi-Fi password for this account.")
+    try:
+        plain = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+    try:
+        return plain.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ShareError("Saved Wi-Fi password could not be decoded.") from exc
 
 
 def load_settings(path=None):
@@ -128,7 +244,26 @@ def load_settings(path=None):
         saved = {}
     if not isinstance(saved, dict):
         saved = {}
-    defaults.update({key: saved[key] for key in defaults if key in saved})
+    defaults.update({key: saved[key] for key in defaults if key in saved and key != "password"})
+    if defaults.get("band") == "auto" and saved.get("channel") not in (None, "", "0", 0):
+        try:
+            defaults["band"] = "bg" if int(saved["channel"]) <= 14 else "a"
+        except (TypeError, ValueError):
+            defaults["band"] = "auto"
+    protected = saved.get("password_protected")
+    legacy_password = saved.get("password")
+    if isinstance(protected, str) and protected.strip():
+        try:
+            defaults["password"] = unprotect_secret(protected)
+        except ShareError:
+            defaults["password"] = ""
+            defaults["_password_unreadable"] = True
+    elif isinstance(legacy_password, str) and legacy_password:
+        defaults["password"] = legacy_password
+        try:
+            save_settings(defaults, path)
+        except (OSError, ShareError):
+            pass
     rows = defaults.get("reservations")
     if not isinstance(rows, list):
         defaults["reservations"] = []
@@ -140,7 +275,15 @@ def load_settings(path=None):
 def save_settings(settings, path=None):
     path = Path(path) if path else settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    stored = dict(settings)
+    secret = str(stored.pop("password", "") or "")
+    stored.pop("_password_unreadable", None)
+    stored.pop("channel", None)
+    stored["password_protected"] = protect_secret(secret) if secret else ""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
+    lock_to_user(tmp)
+    tmp.replace(path)
     lock_to_user(path)
 
 
@@ -488,7 +631,7 @@ def normalize_channel(band, channel):
     return band, number
 
 
-def check_wifi(ssid, security, password, band, channel):
+def check_wifi(ssid, security, password, band, channel=0):
     ssid = (ssid or "").strip()
     if not ssid:
         raise ShareError("Enter a network name.")
@@ -584,12 +727,17 @@ def share_plan(settings):
         plan["host_first"] = first
         plan["host_last"] = last
     if target.startswith("wifi:"):
+        if settings.get("_password_unreadable") and not (settings.get("password") or "") and normalize_security(settings.get("security")) in {"wpa2", "wpa3"}:
+            raise ShareError(
+                "Windows could not decrypt the saved Wi-Fi password for this account. "
+                "Re-enter the hotspot password in Connectite and try again."
+            )
         ssid, security, band, number = check_wifi(
             settings.get("ssid"),
             settings.get("security"),
             settings.get("password"),
             settings.get("band"),
-            settings.get("channel"),
+            0,
         )
         plan["ssid"] = ssid
         plan["security"] = security

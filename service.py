@@ -287,7 +287,7 @@ def wait_for_status(timeout=90, previous=None):
 def start_sharing(settings, path=None):
     save_settings(settings, path)
     if engine_listening():
-        return send_command("start", timeout=90)
+        return send_command("start", timeout=90, password=settings.get("password") or "")
     previous = _status_bytes()
     extra = ["--engine"]
     if path:
@@ -1641,17 +1641,18 @@ class EngineProcess:
     def serve(self):
         self._listen()
         self._publish("Starting", ready=False, sharing=False, error="")
+        settings = {}
         try:
             settings = load_settings(self.settings_path)
             with self.lock:
                 self.share.start(settings)
         except ShareError as exc:
-            secret = self.share.plan.get("password") or ""
+            secret = self.share.plan.get("password") or settings.get("password") or ""
             self.error = str(exc).replace(secret, "********") if secret else str(exc)
             log(self.error)
         except Exception as exc:
             self.error = "Connectite could not start the share."
-            log(f"{self.error} {exc}", self.share.plan.get("password") or "")
+            log(f"{self.error} {exc}", self.share.plan.get("password") or settings.get("password") or "")
         self._publish(
             "Sharing" if self.share.running else "Error",
             ready=True,
@@ -1762,8 +1763,12 @@ class EngineProcess:
         if command == "start":
             if self.share.running:
                 return {"ok": True, "status": self._body()}
+            settings = {}
             try:
                 settings = load_settings(self.settings_path)
+                if message.get("password"):
+                    settings["password"] = str(message.get("password"))
+                    settings.pop("_password_unreadable", None)
                 with self.lock:
                     self.share.start(settings)
                 self.error = ""

@@ -285,7 +285,7 @@ def _hidden(args, timeout=30):
     )
 
 
-def run_ps(body, timeout=60, sta=False):
+def run_ps(body, timeout=60, sta=False, env=None):
     script_path = _temp(".ps1")
     out_path = _temp(".json")
     script = (
@@ -312,11 +312,16 @@ def run_ps(body, timeout=60, sta=False):
         # HNetCfg, the Internet Connection Sharing object, only answers an STA thread.
         command.append("-STA")
     command.extend(["-File", str(script_path)])
+    proc_env = None
+    if env:
+        proc_env = os.environ.copy()
+        proc_env.update({str(k): str(v) for k, v in env.items()})
     try:
         done = subprocess.run(
             command,
             capture_output=True,
             timeout=timeout,
+            env=proc_env,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if done.returncode != 0:
@@ -2419,14 +2424,12 @@ $manager = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]
 
 def start_hotspot(ssid, password, band):
     band_value = {"bg": 1, "a": 2}.get(band, 0)
-    safe_ssid = ssid.replace("'", "''")
-    safe_pass = password.replace("'", "''")
     run_ps(
         _await_script(
             f"""
 $config = $manager.GetCurrentAccessPointConfiguration()
-$config.Ssid = '{safe_ssid}'
-$config.Passphrase = '{safe_pass}'
+$config.Ssid = $env:CONNECTITE_HOTSPOT_SSID
+$config.Passphrase = $env:CONNECTITE_HOTSPOT_PASS
 if ({band_value} -eq 1) {{ $config.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::TwoPointFourGigahertz }}
 elseif ({band_value} -eq 2) {{ $config.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::FiveGigahertz }}
 else {{ $config.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::Auto }}
@@ -2437,6 +2440,10 @@ if ($started -ne 'Success' -and $started -ne 'AlreadyOn') {{ throw ('Windows cou
 """
         ),
         timeout=40,
+        env={
+            "CONNECTITE_HOTSPOT_SSID": ssid,
+            "CONNECTITE_HOTSPOT_PASS": password,
+        },
     )
 
 

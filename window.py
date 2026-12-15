@@ -23,8 +23,6 @@ import update
 from netlogic import (
     ADDRESS_PRESETS,
     APP_VERSION,
-    BAND_24,
-    BAND_5,
     BAND_OPTIONS,
     DNS_OPTIONS,
     IPV6_PRESETS,
@@ -471,7 +469,7 @@ class ShareWindow:
         self.source_ids = []
         self.target_ids = []
         self._adapter_rows = {}
-        self.channel_ids = ["0"]
+        self._password_shown = False
         self.tray = None
         self.update_button = None
         self._quitting = False
@@ -651,6 +649,7 @@ class ShareWindow:
                 self._remember()
             except Exception:
                 pass
+            self._set_password_visible(False)
             if not (self.tray and self.tray.ready):
                 self.attach_tray()
             if self.tray and self.tray.ready:
@@ -935,14 +934,12 @@ class ShareWindow:
         )
 
         self.wifi = ttk.LabelFrame(self.form, text="Broadcast network")
-        self.wifi.pack(fill="x", padx=8, pady=6)
         self.ssid = self._entry(self.wifi, "Network name")
         self.security = self._combo_in(self.wifi, "Encryption", [label for _key, label in SECURITY_OPTIONS])
         self.security.bind("<<ComboboxSelected>>", lambda _e: self._sync())
         self.band = self._combo_in(self.wifi, "Frequency", [label for _key, label in BAND_OPTIONS])
-        self.band.bind("<<ComboboxSelected>>", lambda _e: self._refill_channels())
-        self.channel = self._combo_in(self.wifi, "Channel", ["Automatic"])
-        self.password = self._entry(self.wifi, "Hotspot password")
+        self.band.bind("<<ComboboxSelected>>", lambda _e: self._preview())
+        self.password, self.password_toggle = self._password_entry(self.wifi, "Hotspot password")
         wifi_footer = ttk.Frame(self.wifi)
         wifi_footer.pack(fill="x", padx=8, pady=(0, 6))
         self.wifi_note = ttk.Label(wifi_footer, text="Windows chooses the channel automatically.", wraplength=380, justify="left")
@@ -1036,6 +1033,25 @@ class ShareWindow:
         entry.bind("<KeyRelease>", lambda _e: self._preview())
         return entry
 
+    def _password_entry(self, parent, title):
+        frame = ttk.Frame(parent)
+        frame.pack(fill="x", padx=8, pady=2)
+        ttk.Label(frame, text=title, width=20).pack(side="left")
+        entry = ttk.Entry(frame, show="\u2022")
+        entry.pack(side="left", fill="x", expand=True)
+        entry.bind("<KeyRelease>", lambda _e: self._preview())
+        button = ttk.Button(frame, text="Show", width=6, command=self._toggle_password)
+        button.pack(side="left", padx=(6, 0))
+        return entry, button
+
+    def _set_password_visible(self, visible):
+        self._password_shown = bool(visible)
+        self.password.configure(show="" if self._password_shown else "\u2022")
+        self.password_toggle.configure(text="Hide" if self._password_shown else "Show")
+
+    def _toggle_password(self):
+        self._set_password_visible(not self._password_shown)
+
     def _hint(self, text):
         label = ttk.Label(self.form, text=text, wraplength=500)
         label.pack(anchor="w", padx=8)
@@ -1092,16 +1108,13 @@ class ShareWindow:
         settings = self.settings
         self.ssid.insert(0, settings.get("ssid") or "Connectite")
         self.password.insert(0, settings.get("password") or "")
+        self._set_password_visible(False)
         self._select_pair(self.security, SECURITY_OPTIONS, settings.get("security") or "wpa2")
-        band = settings.get("band") or "auto"
-        channel = str(settings.get("channel") or "0")
-        if band == "auto" and channel not in {"0", ""}:
-            try:
-                band = "bg" if int(channel) <= 14 else "a"
-            except ValueError:
-                band = "auto"
-        self._select_pair(self.band, BAND_OPTIONS, band)
-        self._refill_channels(channel)
+        self._select_pair(self.band, BAND_OPTIONS, settings.get("band") or "auto")
+        if settings.get("_password_unreadable"):
+            self._show_error(
+                "Saved Wi-Fi password could not be decrypted for this Windows account. Enter a new hotspot password."
+            )
         address = settings.get("address") or "10.42.0.1/24"
         self._select_preset(self.address, self.address_custom, ADDRESS_PRESETS, address)
         self._select_pair(self.pool, POOL_OPTIONS, settings.get("dhcp_pool") or "standard")
@@ -1170,22 +1183,18 @@ class ShareWindow:
             return self.settings.get("target") or ""
         return self.target_ids[index]
 
-    def _refill_channels(self, preferred=None):
-        band = self._pair_id(self.band, BAND_OPTIONS)
-        numbers = BAND_24 if band == "bg" else BAND_5 if band == "a" else ()
-        self.channel_ids = ["0", *[str(number) for number in numbers]]
-        self.channel["values"] = ["Automatic", *[str(number) for number in numbers]]
-        want = preferred if preferred is not None else (self.channel_ids[self.channel.current()] if self.channel.current() >= 0 else "0")
-        if want not in self.channel_ids:
-            want = "0"
-        self.channel.current(self.channel_ids.index(want))
-        self._preview()
-
     def _sync(self):
+        if self._target_id().startswith("wifi:"):
+            if self.wifi.winfo_manager() != "pack":
+                self.wifi.pack(fill="x", padx=8, pady=6, before=self.ipv4)
+        else:
+            self._set_password_visible(False)
+            self.wifi.pack_forget()
         security = self._pair_id(self.security, SECURITY_OPTIONS)
         if security in {"wpa2", "wpa3"}:
             self.password.master.pack(fill="x", padx=8, pady=2, before=self.wifi_note.master)
         else:
+            self._set_password_visible(False)
             self.password.master.pack_forget()
         if security != "wpa2":
             self.wifi_note.configure(
@@ -1197,7 +1206,6 @@ class ShareWindow:
                 text="Windows chooses the channel automatically.",
                 foreground=self._muted,
             )
-        self.channel.configure(state="disabled")
         self._show_row(self.address_custom, self._pair_id(self.address, ADDRESS_PRESETS) == "custom")
         self._show_row(self.dhcp_start, self._pair_id(self.pool, POOL_OPTIONS) == "custom")
         self._show_row(self.dhcp_end, self._pair_id(self.pool, POOL_OPTIONS) == "custom")
@@ -1259,9 +1267,6 @@ class ShareWindow:
         self.preview.configure(text=text)
 
     def _remember(self):
-        channel = "0"
-        if self.channel.current() >= 0:
-            channel = self.channel_ids[self.channel.current()]
         settings = {
             "source": self._source_id() or "none",
             "target": self._target_id(),
@@ -1282,7 +1287,6 @@ class ShareWindow:
             "password": self.password.get(),
             "security": self._pair_id(self.security, SECURITY_OPTIONS),
             "band": self._pair_id(self.band, BAND_OPTIONS),
-            "channel": channel,
             "autostart": bool(self.autostart_on.get()),
             "stay_awake": bool(self.stay_on.get()),
             "reservations": list(self.settings.get("reservations") or []),
@@ -1665,7 +1669,6 @@ class ShareWindow:
         entry_state = "disabled" if locked else "normal"
         for box in (self.source, self.target, self.security, self.band):
             box.configure(state=combo_state)
-        self.channel.configure(state="disabled")
         for entry in (self.ssid, self.password):
             entry.configure(state=entry_state)
         flag = "disabled" if locked else "!disabled"

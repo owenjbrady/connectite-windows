@@ -1,10 +1,10 @@
 # Connectite for Windows
 
-Connectite (`v0.8.23` beta) is an easy software router for Windows 10 and Windows 11 with no extra Python packages required. Pair any **WAN** (Ethernet, Wi-Fi, a USB-tethered Android phone, or no internet) with an Ethernet or Wi-Fi **LAN**, and Connectite handles IPv4 and IPv6 addresses, DHCP, prefix delegation, local `.lan` names, NTP, NAT, and a status page on whatever adapters you have connected.
+Connectite (`v0.8.24` beta) is an easy software router for Windows 10 and Windows 11 with no extra Python packages required. Pair any **WAN** (Ethernet, Wi-Fi, a USB-tethered Android phone, or no internet) with an Ethernet or Wi-Fi **LAN**, and Connectite handles IPv4 and IPv6 addresses, DHCP, prefix delegation, local `.lan` names, NTP, NAT, and a status page on whatever adapters you have connected.
 
 ## Download and install
 
-Download [Connectite-Setup.exe](https://github.com/owenjbrady/connectite-windows/releases/download/v0.8.23/Connectite-Setup.exe) and run it, or build the setup program from source:
+Download [Connectite-Setup.exe](https://github.com/owenjbrady/connectite-windows/releases/download/v0.8.24/Connectite-Setup.exe) and run it, or build the setup program from source:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build.ps1
@@ -36,7 +36,7 @@ Ethernet WAN shared over a Wi-Fi hotspot (the adapter names in these shots are m
 
 ![Ethernet in, and a Wi-Fi broadcast out.](docs/images/ethernet-to-wifi.png)
 
-Wi-Fi WAN shared over an Ethernet adapter (**Broadcast network** settings stay visible in the main window regardless of LAN choice):
+Wi-Fi WAN shared over an Ethernet adapter:
 
 ![Wi-Fi in, and Ethernet out.](docs/images/wifi-to-ethernet.png)
 
@@ -77,7 +77,7 @@ Adjust **IP range and DNS** before starting a share if you want something other 
 - **IPv6 DHCP pool**: `::100` to `::1ff`, `::2` to `::ffff`, 20 addresses, or custom host bounds.
 - **Protocol toggles**: turning off **IPv4 and DHCP** disables IPv4 gateway, pool, and pin inputs. Turning off **IPv6 and DHCP** disables IPv6 prefix and pool inputs. DNS stays available while either one is on.
 - **DNS**: keep DNS on this computer (enables `connectite.lan` and pinned `.lan` names), or use Cloudflare, Google, Quad9, or up to four custom DNS servers.
-- **Wi-Fi hotspot**: broadcast settings stay visible in the main window and apply when a Wi-Fi adapter is selected as the LAN. Windows supports **WPA2 Personal** with an 8 to 63 character password on **Automatic**, **2.4 GHz**, or **5 GHz** (Windows chooses the channel automatically). Click **Wi-Fi QR** to display a QR code phones can scan to join. WPA3 Personal, Enhanced Open, and Open are listed with a warning, and **Start sharing** stops with an error instead of quietly switching them to WPA2.
+- **Wi-Fi hotspot**: broadcast settings appear when a Wi-Fi adapter is selected as the LAN. Windows supports **WPA2 Personal** with an 8 to 63 character password (masked by default, with a **Show** button to reveal it when needed) on **Automatic**, **2.4 GHz**, or **5 GHz** (Windows chooses the channel automatically). Click **Wi-Fi QR** to display a QR code phones can scan to join. WPA3 Personal, Enhanced Open, and Open are listed with a warning, and **Start sharing** stops with an error instead of quietly switching them to WPA2.
   - Connectite tries Windows Hosted Network first so your custom subnet and DHCP settings apply. If that isn't available and a WAN is active, it falls back to Windows Mobile Hotspot (WPA2 only, `/24` subnet, Windows DHCP). Local-only Wi-Fi shares don't use that fallback, so use Ethernet if you want a non-`/24` local-only network.
   - If your Windows edition doesn't have `MSFT_NetNat` (`WinNAT`), Connectite falls back to Internet Connection Sharing (requires a `/24` subnet with Windows DHCP).
   - If you pick the Ethernet adapter currently carrying your internet as the LAN, Connectite asks before taking it over.
@@ -92,7 +92,7 @@ Adjust **IP range and DNS** before starting a share if you want something other 
 
 ## Settings and uninstall
 
-- **User settings**: `%APPDATA%\Connectite\settings.json` saves your settings, including the Wi-Fi password, and is readable only by your Windows user.
+- **User settings**: `%APPDATA%\Connectite\settings.json` saves your settings and is readable only by your Windows user. The Wi-Fi password is encrypted with Windows DPAPI for your Windows account rather than stored in plain text.
 - **Runtime state and logs**: `%PROGRAMDATA%\Connectite` keeps `status.json`, `state.json` (used by **Stop sharing** and `py -3 connectite.py --restore` to return the LAN adapter to DHCP), and `engine.log` (without Wi-Fi passwords).
 - **Uninstall**: remove **Connectite** from **Settings > Apps**. That takes off the shortcuts and program files while leaving `%APPDATA%\Connectite` and Python alone. Stop any active share in Connectite first if you want it shut down.
 

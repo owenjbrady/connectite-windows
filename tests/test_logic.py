@@ -46,8 +46,10 @@ from netlogic import (
     normalize_security,
     parse_ipv6_prefix,
     parse_share_address,
+    protect_secret,
     save_settings,
     share_plan,
+    unprotect_secret,
     wan_iface,
 )
 import window as window_module
@@ -522,7 +524,7 @@ def test_adapter_hardware():
         assert window.target_info.cget("text") == "Info  ˅"
         assert window.source_detail.winfo_manager() == ""
         assert window.target_detail.winfo_manager() == ""
-        assert window.wifi.winfo_manager() == "pack"
+        assert window.wifi.winfo_manager() == ""
         window.target.current(window.target_ids.index("wifi:2"))
         window._sync()
         assert window.wifi.winfo_manager() == "pack"
@@ -685,7 +687,7 @@ def test_protocol_fields_grey():
         window.target.current(window.target_ids.index("ethernet:1"))
         window._sync()
         assert window._target_id() == "ethernet:1"
-        assert window.wifi.winfo_manager() == "pack"
+        assert window.wifi.winfo_manager() == ""
         window._apply_adapters({
             "default_index": 8,
             "adapters": [
@@ -704,6 +706,7 @@ def test_protocol_fields_grey():
         assert "ethernet:8" in window.source_ids
         assert "ethernet:8" not in window.target_ids
         assert "Android phone · Pixel 8 · 192.168.42.129" in window.source.cget("values")
+        assert window.wifi.winfo_manager() == ""
     finally:
         root.destroy()
 
@@ -1323,10 +1326,29 @@ def test_security_and_protocol_hardening():
     ui_root.withdraw()
     try:
         ui_win = ShareWindow(ui_root)
-        assert str(ui_win.channel.cget("state")) == "disabled"
+        assert not hasattr(ui_win, "channel")
+        assert not hasattr(ui_win, "_refill_channels")
+        assert str(ui_win.password.cget("show")) == "\u2022"
+        assert str(ui_win.password_toggle.cget("text")) == "Show"
+        ui_win._toggle_password()
+        assert str(ui_win.password.cget("show")) == ""
+        assert str(ui_win.password_toggle.cget("text")) == "Hide"
+        ui_win._lock(True)
+        assert str(ui_win.password.cget("state")) == "disabled"
+        assert str(ui_win.password_toggle.cget("state")) == "normal"
+        ui_win._toggle_password()
+        assert str(ui_win.password.cget("show")) == "\u2022"
+        assert str(ui_win.password_toggle.cget("text")) == "Show"
+        ui_win._lock(False)
         ui_win.security.current([k for k, _ in window_module.SECURITY_OPTIONS].index("wpa3"))
         ui_win._sync()
         assert "WPA2 Personal" in str(ui_win.wifi_note.cget("text"))
+        ui_win._toggle_password()
+        assert str(ui_win.password.cget("show")) == ""
+        ui_win.security.current([k for k, _ in window_module.SECURITY_OPTIONS].index("open"))
+        ui_win._sync()
+        assert str(ui_win.password.cget("show")) == "\u2022"
+        assert str(ui_win.password_toggle.cget("text")) == "Show"
         assert ui_win.qr_button.winfo_manager() == "pack"
         ui_win._apply_status({"sharing": True, "kind": "wifi", "ssid": "Lab", "lines": [], "clients": [], "page_url": "http://192.168.137.1:53902/"})
         assert ui_win.page_link.winfo_manager() == "pack"
@@ -1334,7 +1356,9 @@ def test_security_and_protocol_hardening():
         ui_win._apply_status({"sharing": False})
         assert ui_win.page_link.winfo_manager() == ""
 
-        # 11. Hot-plug updates add new adapters, remove unplugged ones, and keep disconnected adapters out of WAN.
+        # 11. Hot-plug updates add new adapters, remove unplugged ones, keep disconnected adapters out of WAN,
+        #     and only show Broadcast network when a Wi-Fi adapter is selected as LAN.
+        assert ui_win.wifi.winfo_manager() == ""
         ui_win._apply_adapters({
             "default_index": 4,
             "adapters": [
@@ -1345,6 +1369,10 @@ def test_security_and_protocol_hardening():
         assert "ethernet:4" in ui_win.source_ids
         assert "wifi:15" not in ui_win.source_ids
         assert "wifi:15" in ui_win.target_ids
+        assert ui_win.wifi.winfo_manager() == ""
+        ui_win.target.current(ui_win.target_ids.index("wifi:15"))
+        ui_win._sync()
+        assert ui_win.wifi.winfo_manager() == "pack"
         ui_win._apply_adapters({
             "default_index": 4,
             "adapters": [
@@ -1354,6 +1382,7 @@ def test_security_and_protocol_hardening():
         })
         assert "ethernet:19" in ui_win.source_ids
         assert "wifi:15" not in ui_win.target_ids
+        assert ui_win.wifi.winfo_manager() == ""
     finally:
         ui_root.destroy()
 
@@ -1375,6 +1404,61 @@ def test_security_and_protocol_hardening():
     finally:
         service.address_ready = real_addr_ready
         tentative._close_sockets()
+
+    # 13. DPAPI password storage, legacy cleartext migration, and env-based hotspot passphrase.
+    import json
+
+    secret = "Super$ecret-WiFi!2026"
+    token = protect_secret(secret)
+    assert token.startswith("dpapi:")
+    assert secret not in token
+    assert unprotect_secret(token) == secret
+    assert protect_secret("") == ""
+    assert unprotect_secret("") == ""
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_path = Path(tmpdir) / "settings.json"
+        cfg = default_settings()
+        cfg["ssid"] = "PrivateNet"
+        cfg["password"] = secret
+        save_settings(cfg, cfg_path)
+        raw_text = cfg_path.read_text(encoding="utf-8")
+        assert secret not in raw_text
+        raw_obj = json.loads(raw_text)
+        assert "password" not in raw_obj
+        assert "channel" not in raw_obj
+        assert str(raw_obj.get("password_protected") or "").startswith("dpapi:")
+        loaded = load_settings(cfg_path)
+        assert loaded["password"] == secret
+
+        # Legacy cleartext password is read and immediately migrated to DPAPI on disk.
+        legacy_path = Path(tmpdir) / "legacy.json"
+        legacy_secret = "OldCleartextPass88"
+        legacy_path.write_text(
+            json.dumps({"ssid": "LegacyNet", "password": legacy_secret, "band": "auto", "channel": "36"}),
+            encoding="utf-8",
+        )
+        migrated = load_settings(legacy_path)
+        assert migrated["password"] == legacy_secret
+        assert migrated["band"] == "a"
+        migrated_raw = legacy_path.read_text(encoding="utf-8")
+        assert legacy_secret not in migrated_raw
+        assert "password_protected" in json.loads(migrated_raw)
+
+        # Unreadable DPAPI blob fails safely on load and produces a clear ShareError on start.
+        bad_path = Path(tmpdir) / "bad.json"
+        bad_path.write_text(
+            json.dumps({"target": "wifi:2", "security": "wpa2", "password_protected": "dpapi:AAAA"}),
+            encoding="utf-8",
+        )
+        bad_loaded = load_settings(bad_path)
+        assert bad_loaded["password"] == ""
+        assert bad_loaded.get("_password_unreadable") is True
+        expect_error(lambda: share_plan(bad_loaded), "unreadable password was accepted")
+
+    hotspot_src = inspect.getsource(winnet.start_hotspot)
+    assert "$env:CONNECTITE_HOTSPOT_PASS" in hotspot_src
+    assert "safe_pass" not in hotspot_src
 
 
 def main():
