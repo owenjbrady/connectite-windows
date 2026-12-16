@@ -1,11 +1,10 @@
 name: CI
+run-name: Build
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   test-and-build:
@@ -59,9 +58,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $flags = @("--generate-notes", "--title", "$tag beta")
+          $notes = "Download Connectite-Setup.exe and run it to install or update Connectite for Windows."
+          $flags = @("--notes", $notes, "--title", "$tag beta")
           if ($tag -notlike "v0.*") {
-            $flags = @("--generate-notes", "--title", "Connectite $($tag.TrimStart('v'))")
+            $flags = @("--notes", $notes, "--title", "Connectite $($tag.TrimStart('v'))")
           } else {
             $flags += "--prerelease"
           }
